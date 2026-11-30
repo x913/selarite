@@ -1,0 +1,550 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Button } from '@astryxdesign/core/Button';
+import DOMPurify from 'dompurify';
+import { ArrowUp, Check, ChevronDown, Columns2, FileText, FolderOpen, FolderPlus, GitBranch, Globe2, PanelLeftClose, PanelLeftOpen, PanelRightOpen, PanelTopClose, PanelTopOpen, PlugZap, Plus, Rows3, Save, Settings as SettingsIcon, Trash2, X } from 'lucide-react';
+import { marked } from 'marked';
+import LibraryChooser from './LibraryChooser';
+import MilkdownEditor, { type LinkTarget } from './MilkdownEditor';
+import { chatWithNote, clearNoteChat, countNoteContext, createFolder, createLibraryTag, createNote, deleteFolder, deleteNote, getGitOverview, getLibraryTags, getLibraryTemplates, getLibraryTree, getLlmModels, getLlmSettings, getMcpConnectionConfig, getNoteChat, getNoteSummaries, getRecentNotes, getStartupState, readNote, renameFolder, renameNote, revealInFinder, saveLlmSettings, summarizeNoteChat, testLlmConnection, writeNote, type ChatMessage, type GitOverview, type LibraryEntry, type LibrarySummary, type LlmSettings, type McpConnectionConfig, type NoteChat, type NoteDocument, type NoteMetadata, type NoteSummary, type RecentLibrary, type RecentNote, type SourceEntry } from './desktop';
+
+type Panel = 'none' | 'details' | 'settings';
+type DetailsTab = 'note' | 'cards' | 'chat';
+type FileAction = { kind: 'rename' | 'renameFolder' | 'folder' | 'delete'; entry?: LibraryEntry; parentPath?: string };
+
+const OPENAI_MODEL_LABELS: Record<string, string> = {
+  'gpt-6.2-sol': 'GPT-6.2 Sol',
+  'gpt-6.2-astra': 'GPT-6.2 Astra',
+  'gpt-6.1-terra': 'GPT-6.1 Terra',
+  'gpt-6.1-sol': 'GPT-6.1 Sol',
+  'gpt-6-astra': 'GPT-6 Astra',
+  'gpt-6-sol': 'GPT-6 Sol',
+  'gpt-6-luna': 'GPT-6 Luna',
+  'gpt-5.6-sol': 'GPT-5.6 Sol',
+  'gpt-5.6-terra': 'GPT-5.6 Terra',
+  'gpt-5.6-luna': 'GPT-5.6 Luna',
+};
+
+const displayModelName = (model: string, provider?: LlmSettings['provider']) => provider === 'openai' ? OPENAI_MODEL_LABELS[model] ?? model : model;
+
+type PopoverOption = { value: string; label: string };
+
+function PopoverSelect({ value, options, placeholder, heading, ariaLabel, placement = 'bottom', menuWidth, disabled = false, className = '', onChange }: { value: string; options: PopoverOption[]; placeholder: string; heading?: string; ariaLabel: string; placement?: 'top' | 'bottom'; menuWidth?: number; disabled?: boolean; className?: string; onChange: (value: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({ visibility: 'hidden' });
+  const rootRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const selected = options.find(option => option.value === value);
+  const positionMenu = useCallback(() => {
+    const trigger = rootRef.current?.getBoundingClientRect();
+    if (!trigger) return;
+    const width = Math.min(menuWidth ?? Math.max(trigger.width, 220), window.innerWidth - 16);
+    const estimatedHeight = Math.min(330, 16 + options.length * 36 + (heading ? 31 : 0));
+    const spaceAbove = trigger.top - 8;
+    const spaceBelow = window.innerHeight - trigger.bottom - 8;
+    let openAbove = placement === 'top';
+    if (openAbove && spaceAbove < Math.min(estimatedHeight, 120) && spaceBelow > spaceAbove) openAbove = false;
+    if (!openAbove && spaceBelow < Math.min(estimatedHeight, 120) && spaceAbove > spaceBelow) openAbove = true;
+    const availableHeight = openAbove ? spaceAbove : spaceBelow;
+    const height = Math.min(estimatedHeight, Math.max(80, availableHeight));
+    const left = Math.min(Math.max(8, trigger.left), window.innerWidth - width - 8);
+    setMenuStyle({ top: openAbove ? trigger.top - height - 7 : trigger.bottom + 7, left, width, maxHeight: height, visibility: 'visible' });
+  }, [heading, menuWidth, options.length, placement]);
+  useLayoutEffect(() => {
+    if (!open) return;
+    positionMenu();
+    window.addEventListener('resize', positionMenu);
+    window.addEventListener('scroll', positionMenu, true);
+    return () => {
+      window.removeEventListener('resize', positionMenu);
+      window.removeEventListener('scroll', positionMenu, true);
+    };
+  }, [open, positionMenu]);
+  useEffect(() => {
+    if (!open) return;
+    const closeOnOutsideClick = (event: MouseEvent) => {
+      if (event.target instanceof Node && !rootRef.current?.contains(event.target) && !menuRef.current?.contains(event.target)) setOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false); };
+    window.addEventListener('mousedown', closeOnOutsideClick);
+    window.addEventListener('keydown', closeOnEscape);
+    return () => {
+      window.removeEventListener('mousedown', closeOnOutsideClick);
+      window.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [open]);
+  return <div className={`popover-select ${className}`} ref={rootRef}>
+    <button className="popover-select-trigger" type="button" aria-label={ariaLabel} aria-expanded={open} disabled={disabled} onClick={() => setOpen(current => !current)}><span>{selected?.label ?? placeholder}</span><ChevronDown size={14} /></button>
+    {open && createPortal(<div className="popover-select-menu" ref={menuRef} role="menu" style={menuStyle}>{heading && <div className="popover-select-heading">{heading}</div>}{options.map(option => <button className={option.value === value ? 'selected' : ''} type="button" role="menuitemradio" aria-checked={option.value === value} key={option.value} onClick={() => { onChange(option.value); setOpen(false); }}><span>{option.label}</span>{option.value === value && <Check size={15} />}</button>)}</div>, document.body)}
+  </div>;
+}
+
+const documentTitle = (content: string) => {
+  const first = content.split('\n').find(line => line.trim());
+  if (!first) return undefined;
+  if (/^#{1,3}\s*$/.test(first)) return undefined;
+  const value = first.replace(/^#{1,3}\s+/, '').replace(/(\*\*|__|\*|_|`)/g, '').trim();
+  if (!value) return undefined;
+  if (value.length <= 100) return value;
+  const shortened = value.slice(0, 100);
+  return shortened.slice(0, shortened.lastIndexOf(' ')) || shortened;
+};
+
+const linkTargets = (summaries: NoteSummary[]): LinkTarget[] => summaries.map(note => ({ id: note.id, path: note.path, title: note.title }));
+
+function Tree({ entries, activePath, activeFolder, onOpen, onFolder, onContext, level = 0 }: { entries: LibraryEntry[]; activePath?: string; activeFolder: string; onOpen: (path: string) => void; onFolder: (path: string) => void; onContext: (event: React.MouseEvent, entry: LibraryEntry) => void; level?: number }) {
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set());
+  return <>{entries.map(entry => entry.kind === 'folder' ? (
+    <section className="tree-folder-group" key={entry.path}>
+      <div className={`tree-folder ${activeFolder === entry.path ? 'active' : ''}`} style={{ paddingLeft: 4 + level * 16 }} onContextMenu={event => onContext(event, entry)}><button className="tree-folder-toggle" aria-label={collapsedFolders.has(entry.path) ? `Expand ${entry.name}` : `Collapse ${entry.name}`} onClick={() => setCollapsedFolders(current => { const next = new Set(current); if (next.has(entry.path)) next.delete(entry.path); else next.add(entry.path); return next; })}><ChevronDown className={collapsedFolders.has(entry.path) ? 'collapsed' : ''} size={15} /></button><button className="tree-folder-name" onClick={() => onFolder(entry.path)}><FolderOpen size={16} /><span>{entry.name}</span></button></div>
+      {!collapsedFolders.has(entry.path) && <Tree entries={entry.children} activePath={activePath} activeFolder={activeFolder} onOpen={onOpen} onFolder={onFolder} onContext={onContext} level={level + 1} />}
+    </section>
+  ) : <button className={`tree-item ${activePath === entry.path ? 'active' : ''}`} key={entry.path} style={{ paddingLeft: 12 + level * 16 }} onClick={() => onOpen(entry.path)} onContextMenu={event => onContext(event, entry)}><FileText size={15} /><span>{entry.name}</span></button>)}</>;
+}
+
+function NewNoteDialog({ templates, onCancel, onCreate }: { templates: string[]; onCancel: () => void; onCreate: (title: string, template: string) => void }) {
+  const [title, setTitle] = useState('');
+  const [template, setTemplate] = useState(templates.includes('Study topic') ? 'Study topic' : templates[0] ?? 'Blank note');
+  return <div className="new-note-backdrop" role="presentation"><form className="new-note-dialog" onSubmit={event => { event.preventDefault(); onCreate(title, template); }}>
+    <header><h1>New note</h1><Button label="Close" variant="ghost" size="sm" isIconOnly icon={<X size={17} />} onClick={onCancel} /></header>
+    <label><span>Title</span><input value={title} onChange={event => setTitle(event.target.value)} autoFocus /></label>
+    <label><span>Template</span><PopoverSelect ariaLabel="Note template" value={template} placeholder="Choose template" options={templates.map(item => ({ value: item, label: item }))} onChange={setTemplate} /></label>
+    <footer><Button label="Cancel" variant="secondary" size="sm" onClick={onCancel} /><Button label="Create" variant="primary" size="sm" type="submit" isDisabled={!title.trim()} /></footer>
+  </form></div>;
+}
+
+function FileActionDialog({ action, onCancel, onSubmit }: { action: FileAction; onCancel: () => void; onSubmit: (name?: string) => void }) {
+  const [name, setName] = useState(action.kind === 'rename' || action.kind === 'renameFolder' ? action.entry?.name ?? '' : '');
+  const isDelete = action.kind === 'delete';
+  const title = isDelete ? `Remove ${action.entry?.kind === 'folder' ? 'folder' : 'note'}` : action.kind === 'renameFolder' ? 'Rename folder' : action.kind === 'rename' ? 'Rename note' : 'New folder';
+  return <div className="new-note-backdrop" role="presentation"><form className="new-note-dialog" onSubmit={event => { event.preventDefault(); onSubmit(name); }}>
+    <header><h1>{title}</h1><Button label="Close" variant="ghost" size="sm" isIconOnly icon={<X size={17} />} onClick={onCancel} /></header>
+    {isDelete ? <p className="action-dialog-copy">Remove “{action.entry?.name}”? Non-empty folders and notes are moved to the macOS Trash.</p> : <label><span>{action.kind === 'rename' ? 'File name' : 'Folder name'}</span><input value={name} onChange={event => setName(event.target.value)} autoFocus /></label>}
+    <footer><Button label="Cancel" variant="secondary" size="sm" onClick={onCancel} /><Button label={isDelete ? 'Remove' : action.kind === 'rename' || action.kind === 'renameFolder' ? 'Rename' : 'Create'} variant="primary" size="sm" type="submit" isDisabled={!isDelete && !name.trim()} /></footer>
+  </form></div>;
+}
+
+function SubtopicPicker({ currentId, currentTags, existingIds, summaries, onAdd, onClose }: { currentId: string; currentTags: string[]; existingIds: string[]; summaries: NoteSummary[]; onAdd: (id: string) => void; onClose: () => void }) {
+  const [query, setQuery] = useState('');
+  const subtopicsById = new Map(summaries.map(summary => [summary.id, summary.subtopics]));
+  const reachesCurrent = (id: string, visited = new Set<string>()): boolean => {
+    if (id === currentId) return true;
+    if (visited.has(id)) return false;
+    visited.add(id);
+    return (subtopicsById.get(id) ?? []).some(child => reachesCurrent(child, visited));
+  };
+  const candidates = summaries.filter(summary => summary.id !== currentId && !existingIds.includes(summary.id) && !reachesCurrent(summary.id));
+  const suggestions = candidates.map(summary => ({ summary, shared: summary.tags.filter(tag => currentTags.includes(tag)) })).filter(item => item.shared.length).sort((left, right) => right.shared.length - left.shared.length || left.summary.title.localeCompare(right.summary.title));
+  const results = query.trim() ? candidates.filter(summary => `${summary.title} ${summary.brief}`.toLowerCase().includes(query.trim().toLowerCase())).sort((left, right) => Number(right.title.toLowerCase().includes(query.toLowerCase())) - Number(left.title.toLowerCase().includes(query.toLowerCase())) || left.title.localeCompare(right.title)).slice(0, 8) : [];
+  const item = (summary: NoteSummary, shared?: string[]) => <button key={summary.id} className="subtopic-result" onClick={() => onAdd(summary.id)}><strong>{summary.title}</strong>{shared?.length ? <span className="subtopic-match">{shared.map(tag => <em key={tag}>{tag}</em>)}</span> : summary.brief ? <span>{summary.brief}</span> : <span>{summary.path}</span>}</button>;
+  return <div className="subtopic-picker-backdrop" role="presentation"><section className="subtopic-picker" role="dialog" aria-label="Add subtopic"><header><strong>Add subtopic</strong><Button label="Close" variant="ghost" size="sm" isIconOnly icon={<X size={16} />} onClick={onClose} /></header>{suggestions.length > 0 && <section><h2>Suggested by shared tags</h2>{suggestions.slice(0, 6).map(({ summary, shared }) => item(summary, shared))}</section>}<section><h2>Search notes</h2><input autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder="Title or brief" />{query && <div className="subtopic-results">{results.length ? results.map(summary => item(summary)) : <span>No matching notes</span>}</div>}</section></section></div>;
+}
+
+function NoteDetails({ metadata, libraryPath, tags, summaries, notePath, onTags, onSave }: { metadata: NoteMetadata; libraryPath: string; tags: string[]; summaries: NoteSummary[]; notePath: string; onTags: (tags: string[]) => void; onSave: (metadata: NoteMetadata) => void }) {
+  const [tagQuery, setTagQuery] = useState('');
+  const [tagInputOpen, setTagInputOpen] = useState(false);
+  const [sources, setSources] = useState<SourceEntry[]>(metadata.sources);
+  const [editingSource, setEditingSource] = useState<number | null>(null);
+  const [sourceDraft, setSourceDraft] = useState<SourceEntry | null>(null);
+  const [newSource, setNewSource] = useState(false);
+  const sourceEditorRef = useRef<HTMLDivElement>(null);
+  const [subtopicPickerOpen, setSubtopicPickerOpen] = useState(false);
+  const matches = tags.filter(tag => tag.toLowerCase().includes(tagQuery.toLowerCase()) && !metadata.tags.includes(tag));
+  const addTag = async (name: string) => { const catalog = await createLibraryTag(libraryPath, name); onTags(catalog); onSave({ ...metadata, tags: [...metadata.tags, catalog.find(tag => tag.toLowerCase() === name.toLowerCase()) ?? name] }); setTagQuery(''); };
+  const beginSourceEdit = (index: number, isNew = false) => { setEditingSource(index); setSourceDraft({ ...sources[index] }); setNewSource(isNew); };
+  const cancelSourceEdit = () => { if (newSource && editingSource !== null) setSources(current => current.filter((_, index) => index !== editingSource)); setEditingSource(null); setSourceDraft(null); setNewSource(false); };
+  const saveSourceEdit = () => {
+    if (editingSource === null || !sourceDraft) return;
+    const next = sources.map((source, index) => index === editingSource ? sourceDraft : source).filter(item => item.title || item.source);
+    setSources(next);
+    onSave({ ...metadata, sources: next });
+    setEditingSource(null);
+    setSourceDraft(null);
+    setNewSource(false);
+  };
+  useEffect(() => {
+    if (editingSource === null) return;
+    const cancelOnOutsideClick = (event: MouseEvent) => {
+      if (event.target instanceof Node && !sourceEditorRef.current?.contains(event.target)) cancelSourceEdit();
+    };
+    window.addEventListener('mousedown', cancelOnOutsideClick);
+    return () => window.removeEventListener('mousedown', cancelOnOutsideClick);
+  }, [editingSource, newSource, sources, sourceDraft]);
+  return <><div className="note-details">
+    <div className="details-field"><div className="details-section-heading"><span>Tags</span><button className="add-source" aria-label="Add tag" title="Add tag" onClick={() => setTagInputOpen(true)}><Plus size={16} /></button></div><div className="tag-chips">{metadata.tags.map(tag => <button key={tag} onClick={() => onSave({ ...metadata, tags: metadata.tags.filter(value => value !== tag) })}>{tag}<X size={12} /></button>)}</div>{tagInputOpen && <><input value={tagQuery} autoFocus onChange={event => setTagQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); if (tagQuery.trim()) void addTag(tagQuery); setTagInputOpen(false); } }} placeholder="Add tag" />{tagQuery && <div className="tag-options">{matches.map(tag => <button key={tag} onClick={() => { void addTag(tag); setTagInputOpen(false); }}>{tag}</button>)}{!tags.some(tag => tag.toLowerCase() === tagQuery.trim().toLowerCase()) && <button onClick={() => { void addTag(tagQuery); setTagInputOpen(false); }}>+ Create “{tagQuery}”</button>}</div>}</>}</div>
+    <div className="details-field"><div className="details-section-heading"><span>Subtopics</span><button className="add-source" aria-label="Add subtopic" title="Add subtopic" onClick={() => setSubtopicPickerOpen(true)}><Plus size={16} /></button></div>{metadata.subtopics.map(id => <div className="subtopic-item" key={id}><span>{summaries.find(summary => summary.id === id)?.title ?? 'Missing note'}</span><button aria-label={`Remove ${id}`} onClick={() => onSave({ ...metadata, subtopics: metadata.subtopics.filter(value => value !== id) })}><X size={14} /></button></div>)}</div>
+    <div className="details-field"><div className="details-section-heading"><span>Sources</span><button className="add-source" aria-label="Add source" title="Add source" onClick={() => { const blank = { title: '', source: '' }; setSources(current => [...current, blank]); setEditingSource(sources.length); setSourceDraft(blank); setNewSource(true); }}><Plus size={16} /></button></div>{sources.map((item, index) => editingSource === index && sourceDraft ? <div className="source-fields" ref={sourceEditorRef} key={index}><input value={sourceDraft.title} placeholder="Title" autoFocus onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); saveSourceEdit(); } if (event.key === 'Escape') { event.preventDefault(); cancelSourceEdit(); } }} onChange={event => setSourceDraft(current => current ? { ...current, title: event.target.value } : current)} /><input value={sourceDraft.source} placeholder="Source" onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); saveSourceEdit(); } if (event.key === 'Escape') { event.preventDefault(); cancelSourceEdit(); } }} onChange={event => setSourceDraft(current => current ? { ...current, source: event.target.value } : current)} /></div> : <button className="source-item" key={index} onClick={() => beginSourceEdit(index)}>{item.title || item.source || 'Untitled source'}</button>)}</div>
+    <div className="read-only-detail"><span>Created</span><strong>{metadata.created ? new Date(metadata.created).toLocaleString() : '—'}</strong></div>
+    <div className="read-only-detail"><span>Last changed</span><strong>{metadata.updated ? new Date(metadata.updated).toLocaleString() : '—'}</strong></div>
+  </div>{subtopicPickerOpen && <SubtopicPicker currentId={metadata.id} currentTags={metadata.tags} existingIds={metadata.subtopics} summaries={summaries} onAdd={id => { onSave({ ...metadata, subtopics: [...metadata.subtopics, id] }); setSubtopicPickerOpen(false); }} onClose={() => setSubtopicPickerOpen(false)} />}</>;
+}
+
+function McpSettings({ library, config }: { library: LibrarySummary; config: McpConnectionConfig | null }) {
+  const [copied, setCopied] = useState(false);
+  const connection = config && JSON.stringify({ mcpServers: { selarite: { command: config.command, args: config.args } } }, null, 2);
+  const copyConfiguration = async () => {
+    if (!connection) return;
+    await navigator.clipboard.writeText(connection);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1800);
+  };
+  return <div className="note-details mcp-settings">
+    <div className="mcp-status"><span>Access</span><strong>Read-only</strong></div>
+    <div className="details-field"><span>Library</span><strong>{library.displayName}</strong><code>{config?.libraryPath ?? library.path}</code></div>
+    <Button label={copied ? 'Copied' : 'Copy configuration'} variant="secondary" size="sm" onClick={() => void copyConfiguration()} isDisabled={!connection} />
+    {connection && <pre className="mcp-config">{connection}</pre>}
+  </div>;
+}
+
+function LlmSettingsPanel({ onError }: { onError: (message: string) => void }) {
+  const [settings, setSettings] = useState<LlmSettings | null>(null);
+  const [apiKey, setApiKey] = useState('');
+  const [models, setModels] = useState<string[]>([]);
+  const [status, setStatus] = useState<string | null>(null);
+  const [working, setWorking] = useState(false);
+  const loadModels = async () => {
+    try { setModels(await getLlmModels()); }
+    catch (reason) { onError(String(reason)); }
+  };
+  useEffect(() => { void getLlmSettings().then(current => { setSettings(current); setApiKey(current.apiKey); if (current.configured) void loadModels(); }).catch(reason => onError(String(reason))); }, [onError]);
+  if (!settings) return <div className="empty-state"><strong>Loading LLM settings…</strong></div>;
+  const save = async () => {
+    setWorking(true); setStatus(null);
+    try { const saved = await saveLlmSettings({ provider: settings.provider, baseUrl: settings.baseUrl, model: settings.model, apiKey }); setSettings(saved); setApiKey(saved.apiKey); if (saved.configured) await loadModels(); setStatus('Saved'); }
+    catch (reason) { onError(String(reason)); }
+    finally { setWorking(false); }
+  };
+  const test = async () => {
+    setWorking(true); setStatus(null);
+    try {
+      const connection = await testLlmConnection({ provider: settings.provider, baseUrl: settings.baseUrl, model: settings.model, apiKey });
+      setSettings(connection.settings); setModels(connection.models); setApiKey(connection.settings.apiKey); setStatus('Connection verified');
+    }
+    catch (reason) { onError(String(reason)); }
+    finally { setWorking(false); }
+  };
+  const selectModel = async (model: string) => {
+    const next = { ...settings, model };
+    setSettings(next);
+    try {
+      const saved = await saveLlmSettings({ provider: next.provider, baseUrl: next.baseUrl, model, apiKey });
+      setSettings(saved); setApiKey(saved.apiKey);
+    } catch (reason) { onError(String(reason)); }
+  };
+  return <div className="note-details llm-settings">
+    <label><span>Provider</span><PopoverSelect className="llm-popover-select" ariaLabel="LLM provider" value={settings.provider} placeholder="Choose provider" options={[{ value: 'openai', label: 'OpenAI' }, { value: 'compatible', label: 'OpenAI-compatible' }]} onChange={provider => { setModels([]); setSettings(current => current ? { ...current, provider: provider as LlmSettings['provider'], baseUrl: provider === 'openai' ? 'https://api.openai.com/v1' : current.baseUrl, model: '' } : current); }} /></label>
+    <label><span>API key</span><input value={apiKey} onChange={event => setApiKey(event.target.value)} placeholder="Enter API key" type="password" autoComplete="off" /></label>
+    {settings.provider === 'compatible' && <label><span>API base URL</span><input value={settings.baseUrl} onChange={event => setSettings(current => current ? { ...current, baseUrl: event.target.value } : current)} placeholder="https://api.example.com/v1" /></label>}
+    <label><span>Model</span><PopoverSelect className="llm-popover-select" ariaLabel="Default chat model" value={settings.model} placeholder={models.length ? 'Choose a model' : settings.configured ? 'Loading models…' : 'Save API key to load models'} heading={settings.provider === 'openai' ? 'Recommended models' : 'Available models'} disabled={!models.length} options={[...(settings.provider === 'compatible' && settings.model && !models.includes(settings.model) ? [{ value: settings.model, label: settings.model }] : []), ...models.map(model => ({ value: model, label: displayModelName(model, settings.provider) }))]} onChange={model => void selectModel(model)} /></label>
+    <div className="llm-actions"><Button label="Save settings" variant="ghost" size="sm" isIconOnly icon={<Save size={16} />} onClick={() => void save()} isDisabled={working} /><Button label="Test connection and refresh models" variant="primary" size="sm" isIconOnly icon={<PlugZap size={16} />} onClick={() => void test()} isDisabled={working || !settings.configured && !apiKey.trim()} /></div>
+    {status && <span className="llm-status">{status}</span>}
+  </div>;
+}
+
+function MarkdownMessage({ content }: { content: string }) {
+  const html = DOMPurify.sanitize(marked.parse(content, { async: false, breaks: true, gfm: true }) as string);
+  return <div className="chat-markdown" dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
+function NoteChatPanel({ libraryPath, document, onError }: { libraryPath: string; document: NoteDocument; onError: (message: string) => void }) {
+  const [chat, setChat] = useState<NoteChat | null>(null);
+  const [prompt, setPrompt] = useState('');
+  const [llmSettings, setChatLlmSettings] = useState<LlmSettings | null>(null);
+  const [models, setModels] = useState<string[]>([]);
+  const [selectedModel, setSelectedModel] = useState('');
+  const [webSearch, setWebSearch] = useState(false);
+  const [contextStale, setContextStale] = useState(true);
+  const [pendingUser, setPendingUser] = useState<string | null>(null);
+  const [streamingText, setStreamingText] = useState('');
+  const [working, setWorking] = useState(false);
+  const messagesRef = useRef<HTMLDivElement>(null);
+  const latestContentRef = useRef(document.content);
+  const countedContentRef = useRef(document.content);
+  useEffect(() => {
+    let cancelled = false;
+    setChat(null); setContextStale(true);
+    void Promise.all([getNoteChat(libraryPath, document.path), getLlmSettings()])
+      .then(async ([loadedChat, settings]) => {
+        if (cancelled) return;
+        setChat(loadedChat); setChatLlmSettings(settings);
+        let model = settings.provider === 'openai' && !OPENAI_MODEL_LABELS[settings.model] ? '' : settings.model;
+        if (settings.configured) {
+          try {
+            const availableModels = await getLlmModels();
+            if (cancelled) return;
+            setModels(availableModels);
+            model = availableModels.includes(model) ? model : availableModels[0] ?? '';
+          }
+          catch (reason) { if (!cancelled) onError(String(reason)); }
+        }
+        setSelectedModel(model);
+        if (settings.provider === 'openai' && settings.configured && model) {
+          const contentToCount = latestContentRef.current;
+          const counted = await countNoteContext(libraryPath, document.path, contentToCount, model);
+          if (!cancelled) {
+            setChat(counted);
+            countedContentRef.current = contentToCount;
+            setContextStale(latestContentRef.current !== contentToCount);
+          }
+        } else {
+          countedContentRef.current = latestContentRef.current;
+          setContextStale(loadedChat.contextTokens == null);
+        }
+      })
+      .catch(reason => { if (!cancelled) onError(String(reason)); });
+    return () => { cancelled = true; };
+  }, [document.path, libraryPath, onError]);
+  useEffect(() => {
+    latestContentRef.current = document.content;
+    if (document.content !== countedContentRef.current) setContextStale(true);
+  }, [document.content]);
+  useEffect(() => { messagesRef.current?.scrollTo({ top: messagesRef.current.scrollHeight }); }, [chat, pendingUser, streamingText, working]);
+  const send = async () => {
+    if (!prompt.trim() || working) return;
+    const text = prompt.trim();
+    const command = text.toLowerCase();
+    if (command === '/clear' || command === '/compact') {
+      setPrompt(''); setWorking(true);
+      try {
+        const updated = command === '/clear'
+          ? await clearNoteChat(libraryPath, document.path)
+          : await summarizeNoteChat(libraryPath, document.path, document.content, selectedModel);
+        setChat(updated); setContextStale(true);
+        if (llmSettings?.provider === 'openai') {
+          try {
+            const counted = await countNoteContext(libraryPath, document.path, document.content, selectedModel);
+            setChat(counted);
+            countedContentRef.current = document.content;
+            setContextStale(latestContentRef.current !== document.content);
+          } catch (reason) { onError(String(reason)); }
+        }
+      }
+      catch (reason) { setPrompt(text); onError(String(reason)); }
+      finally { setWorking(false); }
+      return;
+    }
+    setPrompt(''); setPendingUser(text); setStreamingText(''); setWorking(true);
+    try {
+      const sentContent = document.content;
+      const updated = await chatWithNote(libraryPath, document.path, sentContent, text, selectedModel, webSearch, delta => setStreamingText(current => current + delta));
+      setChat(updated);
+      countedContentRef.current = sentContent;
+      setContextStale(updated.contextTokens == null || latestContentRef.current !== sentContent);
+      setPendingUser(null); setStreamingText('');
+    }
+    catch (reason) { setPrompt(text); setPendingUser(null); setStreamingText(''); onError(String(reason)); }
+    finally { setWorking(false); }
+  };
+  const model = selectedModel ? displayModelName(selectedModel, llmSettings?.provider) : 'Choose model';
+  const formattedTokens = chat?.contextTokens == null ? null : chat.contextTokens >= 1000 ? `${(chat.contextTokens / 1000).toFixed(1)}k` : String(chat.contextTokens);
+  const contextSize = !contextStale && formattedTokens !== null ? `${formattedTokens} tokens` : null;
+  const hasConversation = Boolean(chat?.messages.length || pendingUser || streamingText);
+  return <div className="note-chat">
+    <div className="chat-messages" ref={messagesRef}>
+      {!hasConversation && <div className="chat-empty">The current note is included as context.</div>}
+      {chat?.messages.map((message: ChatMessage, index) => <article className={`chat-message ${message.role}`} key={`${message.createdAt}-${index}`}><MarkdownMessage content={message.content} /></article>)}
+      {pendingUser && <article className="chat-message user pending"><MarkdownMessage content={pendingUser} /></article>}
+      {pendingUser && <article className="chat-message assistant streaming">{streamingText ? <MarkdownMessage content={streamingText} /> : <span className="chat-stream-cursor" aria-label="Waiting for response" />}</article>}
+    </div>
+    <form className="chat-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
+      <input value={prompt} onChange={event => setPrompt(event.target.value)} placeholder="Ask about this note" />
+      <footer><div className="chat-controls"><PopoverSelect className="chat-model-select" ariaLabel="Model for the next message" value={selectedModel} placeholder={model} heading="Recommended models" placement="top" menuWidth={250} disabled={working || !models.length} options={models.map(item => ({ value: item, label: displayModelName(item, llmSettings?.provider) }))} onChange={item => { setSelectedModel(item); setContextStale(true); }} /><button className={`chat-web-toggle ${webSearch ? 'active' : ''}`} type="button" aria-label={webSearch ? 'Disable web search' : 'Enable web search'} aria-pressed={webSearch} title={llmSettings?.provider === 'openai' ? webSearch ? 'Web search enabled' : 'Web search disabled' : 'Web search requires OpenAI'} disabled={working || llmSettings?.provider !== 'openai'} onClick={() => setWebSearch(current => !current)}><Globe2 size={15} /></button>{contextSize && <i>{contextSize}</i>}</div><Button label="Send" variant="primary" size="sm" type="submit" isIconOnly icon={<ArrowUp size={16} />} isDisabled={working || !prompt.trim() || !selectedModel} /></footer>
+    </form>
+  </div>;
+}
+
+function NotePane({ document, session, split, orientation, toolbarVisible, linkTargets: targets, summaries, onChange, onOpenLink, onClose, onOrientation, onToggleToolbar, style }: { document: NoteDocument; session: number; split: boolean; orientation: 'vertical' | 'horizontal'; toolbarVisible: boolean; linkTargets: LinkTarget[]; summaries: NoteSummary[]; onChange: (content: string) => void; onOpenLink: (path: string) => void; onClose?: () => void; onOrientation?: (orientation: 'vertical' | 'horizontal') => void; onToggleToolbar?: () => void; style?: React.CSSProperties }) {
+  return <section className={`note-pane ${toolbarVisible ? '' : 'toolbar-hidden'}`} style={style}>{split && <header className="editor-pane-heading"><strong>{document.metadata.title || document.path.replace(/\.md$/, '')}</strong><span>{onToggleToolbar && <Button label={toolbarVisible ? 'Hide formatting toolbar' : 'Show formatting toolbar'} variant="ghost" size="sm" isIconOnly icon={toolbarVisible ? <PanelTopClose size={15} /> : <PanelTopOpen size={15} />} onClick={onToggleToolbar} />}{onOrientation && <><Button label="Split right" variant="ghost" size="sm" isIconOnly icon={<Columns2 size={15} />} onClick={() => onOrientation('vertical')} /><Button label="Split below" variant="ghost" size="sm" isIconOnly icon={<Rows3 size={15} />} onClick={() => onOrientation('horizontal')} /></>}{onClose && <Button label="Close split" variant="ghost" size="sm" isIconOnly icon={<X size={16} />} onClick={onClose} />}</span></header>}<MilkdownEditor key={session} content={document.content} linkTargets={targets} onChange={onChange} onOpenLink={id => { const target = targets.find(item => item.id === id); if (target) onOpenLink(target.path); }} /><section className="document-sources"><h2>Sources</h2>{document.metadata.sources.length ? <ul>{document.metadata.sources.map((item, index) => <li key={index}>{item.title || item.source}{item.title && item.source && ` ${item.source}`}</li>)}</ul> : <span>No sources</span>}<h2 className="subtopics-heading">Subtopics</h2>{document.metadata.subtopics.length ? <ul>{document.metadata.subtopics.map(id => { const target = summaries.find(summary => summary.id === id); return <li key={id}>{target ? <button className="document-subtopic" onClick={() => onOpenLink(target.path)}>{target.title}</button> : 'Missing note'}</li>; })}</ul> : <span>No subtopics</span>}</section></section>;
+}
+
+function Workspace({ library }: { library: LibrarySummary }) {
+  const [libraryOpen, setLibraryOpen] = useState(true);
+  const [treeOpen, setTreeOpen] = useState(true);
+  const [recentOpen, setRecentOpen] = useState(true);
+  const [panel, setPanel] = useState<Panel>('none');
+  const [detailsTab, setDetailsTab] = useState<DetailsTab>('note');
+  const [settingsTab, setSettingsTab] = useState<'git' | 'mcp' | 'llm'>('git');
+  const [gitTab, setGitTab] = useState<'changes' | 'history'>('changes');
+  const [tree, setTree] = useState<LibraryEntry[]>([]);
+  const [recentNotes, setRecentNotes] = useState<RecentNote[]>([]);
+  const [noteSummaries, setNoteSummaries] = useState<NoteSummary[]>([]);
+  const [activeFolder, setActiveFolder] = useState('');
+  const [selectedEntry, setSelectedEntry] = useState<LibraryEntry | null>(null);
+  const [templates, setTemplates] = useState<string[]>([]);
+  const [libraryTags, setLibraryTags] = useState<string[]>([]);
+  const [note, setNote] = useState<NoteDocument | null>(null);
+  const [editorSession, setEditorSession] = useState(0);
+  const [splitNote, setSplitNote] = useState<NoteDocument | null>(null);
+  const [splitSession, setSplitSession] = useState(0);
+  const [splitOrientation, setSplitOrientation] = useState<'vertical' | 'horizontal'>('vertical');
+  const [splitRatio, setSplitRatio] = useState(50);
+  const [primaryToolbarVisible, setPrimaryToolbarVisible] = useState(true);
+  const [splitToolbarVisible, setSplitToolbarVisible] = useState(false);
+  const documentAreaRef = useRef<HTMLElement>(null);
+  const [rightPanelWidth, setRightPanelWidth] = useState(380);
+  const [git, setGit] = useState<GitOverview | null>(null);
+  const [mcpConfig, setMcpConfig] = useState<McpConnectionConfig | null>(null);
+  const [newNoteOpen, setNewNoteOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [contextEntry, setContextEntry] = useState<{ entry: LibraryEntry; x: number; y: number } | null>(null);
+  const [fileAction, setFileAction] = useState<FileAction | null>(null);
+  const availableLinkTargets = linkTargets(noteSummaries);
+  const refreshTree = useCallback(async () => { const [nextTree, nextRecent, nextSummaries] = await Promise.all([getLibraryTree(library.path), getRecentNotes(library.path), getNoteSummaries(library.path)]); setTree(nextTree); setRecentNotes(nextRecent); setNoteSummaries(nextSummaries); }, [library.path]);
+  const refreshGit = useCallback(async () => setGit(await getGitOverview(library.path)), [library.path]);
+  const saveNote = useCallback(async (document: NoteDocument) => {
+    const title = documentTitle(document.content);
+    const updatedDocument = title && title !== document.metadata.title ? { ...document, metadata: { ...document.metadata, title } } : document;
+    const saved = await writeNote(library.path, updatedDocument.path, updatedDocument.content, updatedDocument.metadata);
+    if (saved.path !== document.path) {
+      setNote(current => current?.path === document.path ? saved : current);
+      setSplitNote(current => current?.path === document.path ? saved : current);
+      await refreshTree();
+    }
+    if (panel === 'settings' && settingsTab === 'git') await refreshGit();
+  }, [library.path, panel, refreshGit, refreshTree, settingsTab]);
+
+  useEffect(() => { void Promise.all([refreshTree(), getLibraryTemplates(library.path).then(setTemplates), getLibraryTags(library.path).then(setLibraryTags)]).catch(reason => setError(String(reason))); }, [library.path, refreshTree]);
+  useEffect(() => { if (panel === 'settings' && settingsTab === 'git') void refreshGit().catch(reason => setError(String(reason))); }, [panel, refreshGit, settingsTab]);
+  useEffect(() => { if (panel === 'settings' && settingsTab === 'mcp') void getMcpConnectionConfig(library.path).then(setMcpConfig).catch(reason => setError(String(reason))); }, [library.path, panel, settingsTab]);
+  useEffect(() => {
+    if (!contextEntry) return;
+    const closeOnOutsideClick = (event: MouseEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest('.context-menu')) setContextEntry(null);
+    };
+    window.addEventListener('mousedown', closeOnOutsideClick);
+    return () => window.removeEventListener('mousedown', closeOnOutsideClick);
+  }, [contextEntry]);
+  useEffect(() => {
+    if (!note) return;
+    const timer = window.setTimeout(() => void saveNote(note).catch(reason => setError(String(reason))), 500);
+    return () => window.clearTimeout(timer);
+  }, [note, saveNote]);
+  useEffect(() => {
+    if (!splitNote) return;
+    const timer = window.setTimeout(() => void saveNote(splitNote).catch(reason => setError(String(reason))), 500);
+    return () => window.clearTimeout(timer);
+  }, [splitNote, saveNote]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 's' || !note) return;
+      event.preventDefault();
+      void saveNote(note).catch(reason => setError(String(reason)));
+      if (splitNote) void saveNote(splitNote).catch(reason => setError(String(reason)));
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [note, saveNote, splitNote]);
+
+  const openNote = async (path: string) => {
+    setSelectedEntry({ path, name: path.split('/').pop()?.replace(/\.md$/, '') ?? 'Untitled', kind: 'note', children: [] });
+    setActiveFolder(path.split('/').slice(0, -1).join('/'));
+    if (note?.path === path) return;
+    try {
+      setNote(await readNote(library.path, path));
+      setEditorSession(current => current + 1);
+    } catch (reason) { setError(String(reason)); }
+  };
+  const openInSplit = async (path: string) => { if (path === note?.path) return; try { setSplitNote(await readNote(library.path, path)); setPrimaryToolbarVisible(false); setSplitToolbarVisible(false); setSplitSession(current => current + 1); } catch (reason) { setError(String(reason)); } };
+  const startSplitResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const area = documentAreaRef.current;
+    if (!area) return;
+    const rect = area.getBoundingClientRect();
+    const axisSize = splitOrientation === 'vertical' ? rect.width : rect.height;
+    const axisStart = splitOrientation === 'vertical' ? rect.left : rect.top;
+    const updateRatio = (pointerEvent: PointerEvent) => {
+      const position = splitOrientation === 'vertical' ? pointerEvent.clientX : pointerEvent.clientY;
+      setSplitRatio(Math.max(20, Math.min(80, ((position - axisStart) / axisSize) * 100)));
+    };
+    const stopResize = () => {
+      document.body.style.userSelect = '';
+      window.removeEventListener('pointermove', updateRatio);
+      window.removeEventListener('pointerup', stopResize);
+    };
+    document.body.style.userSelect = 'none';
+    window.addEventListener('pointermove', updateRatio);
+    window.addEventListener('pointerup', stopResize, { once: true });
+  };
+  const createNewNote = async (title: string, template: string) => { try { const created = await createNote(library.path, activeFolder, title, template); setNote(created); setEditorSession(current => current + 1); setNewNoteOpen(false); await refreshTree(); if (panel === 'settings' && settingsTab === 'git') await refreshGit(); } catch (reason) { setError(String(reason)); } };
+  const openPanel = (next: Panel) => setPanel(current => current === next ? 'none' : next);
+  const startPanelResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const initialWidth = rightPanelWidth;
+    const resize = (move: PointerEvent) => setRightPanelWidth(Math.max(320, Math.min(720, initialWidth + startX - move.clientX)));
+    const stop = () => { document.body.style.userSelect = ''; window.removeEventListener('pointermove', resize); window.removeEventListener('pointerup', stop); };
+    document.body.style.userSelect = 'none';
+    window.addEventListener('pointermove', resize);
+    window.addEventListener('pointerup', stop, { once: true });
+  };
+  const updateCurrentMetadata = (metadata: NoteMetadata) => {
+    if (!note) return;
+    setNote(current => current ? { ...current, metadata } : current);
+    setNoteSummaries(current => current.map(summary => summary.id === metadata.id ? { ...summary, title: metadata.title, tags: metadata.tags, subtopics: metadata.subtopics } : summary));
+  };
+  const openContext = (event: React.MouseEvent, entry: LibraryEntry) => { event.preventDefault(); setContextEntry({ entry, x: event.clientX, y: event.clientY }); };
+  const closeContext = () => setContextEntry(null);
+  const submitFileAction = async (name?: string) => {
+    if (!fileAction) return;
+    try {
+      if (fileAction.kind === 'rename' && fileAction.entry) {
+        const path = await renameNote(library.path, fileAction.entry.path, name ?? '');
+        if (note?.path === fileAction.entry.path) setNote(current => current ? { ...current, path } : current);
+        if (splitNote?.path === fileAction.entry.path) setSplitNote(current => current ? { ...current, path } : current);
+      }
+      if (fileAction.kind === 'renameFolder' && fileAction.entry) {
+        const sourcePath = fileAction.entry.path;
+        const path = await renameFolder(library.path, sourcePath, name ?? '');
+        const replacePrefix = (value: string) => value === sourcePath ? path : value.startsWith(`${sourcePath}/`) ? `${path}/${value.slice(sourcePath.length + 1)}` : value;
+        setNote(current => current && current.path.startsWith(`${sourcePath}/`) ? { ...current, path: replacePrefix(current.path) } : current);
+        setSplitNote(current => current && current.path.startsWith(`${sourcePath}/`) ? { ...current, path: replacePrefix(current.path) } : current);
+        setActiveFolder(current => replacePrefix(current));
+        setSelectedEntry({ ...fileAction.entry, path, name: path.split('/').pop() ?? fileAction.entry.name });
+      }
+      if (fileAction.kind === 'delete' && fileAction.entry) {
+        if (fileAction.entry.kind === 'folder') {
+          await deleteFolder(library.path, fileAction.entry.path);
+          if (note?.path.startsWith(`${fileAction.entry.path}/`)) setNote(null);
+          if (splitNote?.path.startsWith(`${fileAction.entry.path}/`)) setSplitNote(null);
+          if (activeFolder === fileAction.entry.path || activeFolder.startsWith(`${fileAction.entry.path}/`)) setActiveFolder('');
+        } else {
+          await deleteNote(library.path, fileAction.entry.path);
+          if (note?.path === fileAction.entry.path) setNote(null);
+          if (splitNote?.path === fileAction.entry.path) setSplitNote(null);
+        }
+        setSelectedEntry(null);
+      }
+      if (fileAction.kind === 'folder') setActiveFolder(await createFolder(library.path, fileAction.parentPath ?? '', name ?? ''));
+      await refreshTree();
+    } catch (reason) { setError(String(reason)); } finally { setFileAction(null); }
+  };
+
+  return <main className="app-shell">
+    <header className="topbar">
+      <Button label={libraryOpen ? 'Hide library' : 'Show library'} variant="ghost" size="sm" isIconOnly icon={libraryOpen ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />} onClick={() => setLibraryOpen(value => !value)} />
+      <nav className="breadcrumb" aria-label="Note path"><span>{library.displayName}</span>{note && <><span>/</span><strong>{note.path.replace(/\.md$/, '')}</strong></>}</nav>
+      <div className="topbar-actions"><Button label="Show note panel" variant="ghost" size="sm" isIconOnly icon={<PanelRightOpen size={18} />} isDisabled={!note} onClick={() => openPanel('details')} /></div>
+    </header>
+    <section className="workspace">
+      {libraryOpen && <aside className="library" aria-label="Library"><div className="library-heading"><button className="section-toggle" onClick={() => setTreeOpen(value => !value)}><ChevronDown className={treeOpen ? '' : 'collapsed'} size={15} />{library.displayName}</button><span><Button label="New folder in library root" variant="ghost" size="sm" isIconOnly icon={<FolderPlus size={17} />} onClick={() => setFileAction({ kind: 'folder', parentPath: '' })} /><Button label="New note in selected folder" variant="ghost" size="sm" isIconOnly icon={<Plus size={17} />} onClick={() => setNewNoteOpen(true)} /><Button label="Delete selected" variant="ghost" size="sm" isIconOnly icon={<Trash2 size={16} />} isDisabled={!selectedEntry} onClick={() => selectedEntry && setFileAction({ kind: 'delete', entry: selectedEntry })} /></span></div>{treeOpen && <div className="tree">{tree.length ? <Tree entries={tree} activePath={note?.path} activeFolder={activeFolder} onOpen={path => void openNote(path)} onFolder={path => { setActiveFolder(path); setSelectedEntry({ path, name: path.split('/').pop() ?? '', kind: 'folder', children: [] }); }} onContext={openContext} /> : <div className="empty-tree">No notes yet</div>}</div>}<section className="recent-notes"><button className="section-toggle" onClick={() => setRecentOpen(value => !value)}><ChevronDown className={recentOpen ? '' : 'collapsed'} size={15} />Recent</button>{recentOpen && recentNotes.map(item => <button key={item.path} onClick={() => void openNote(item.path)}><FileText size={13} />{item.name}</button>)}</section><div className="library-settings"><Button label="Settings" variant="ghost" size="sm" isIconOnly icon={<SettingsIcon size={16} />} onClick={() => openPanel('settings')} /></div></aside>}
+      <section className={`document-area ${splitNote ? `split ${splitOrientation}` : ''}`} ref={documentAreaRef} aria-label="Note editor">{note ? <><NotePane document={note} session={editorSession} split={Boolean(splitNote)} orientation={splitOrientation} toolbarVisible={splitNote ? primaryToolbarVisible : true} style={splitNote ? { flex: `0 0 ${splitRatio}%` } : undefined} linkTargets={availableLinkTargets.filter(target => target.id !== note.metadata.id)} summaries={noteSummaries} onChange={content => setNote(current => current ? { ...current, content } : current)} onOpenLink={path => void openInSplit(path)} onOrientation={setSplitOrientation} onToggleToolbar={() => setPrimaryToolbarVisible(current => !current)} />{splitNote && <><div className="split-divider" role="separator" aria-label="Resize editors" aria-orientation={splitOrientation === 'vertical' ? 'vertical' : 'horizontal'} onPointerDown={startSplitResize} /><NotePane document={splitNote} session={splitSession} split orientation={splitOrientation} toolbarVisible={splitToolbarVisible} linkTargets={availableLinkTargets.filter(target => target.id !== splitNote.metadata.id)} summaries={noteSummaries} onChange={content => setSplitNote(current => current ? { ...current, content } : current)} onOpenLink={path => void openInSplit(path)} onClose={() => { setSplitNote(null); setPrimaryToolbarVisible(true); }} onOrientation={setSplitOrientation} onToggleToolbar={() => setSplitToolbarVisible(current => !current)} /></>}</> : <div className="blank-document"><FileText size={28} /><strong>Open a note or create one</strong></div>}</section>
+      {panel === 'details' && <><div className="right-panel-resizer" onPointerDown={startPanelResize} /><aside className="right-panel details-panel" style={{ width: rightPanelWidth, flexBasis: rightPanelWidth }}><div className="panel-tabs"><button className={detailsTab === 'note' ? 'selected' : ''} onClick={() => setDetailsTab('note')}>Note</button><button className={detailsTab === 'cards' ? 'selected' : ''} onClick={() => setDetailsTab('cards')}>Flashcards</button><button className={detailsTab === 'chat' ? 'selected' : ''} onClick={() => setDetailsTab('chat')}>Chat</button></div>{note && detailsTab === 'note' && <NoteDetails key={note.path} metadata={note.metadata} libraryPath={library.path} tags={libraryTags} summaries={noteSummaries} notePath={note.path} onTags={setLibraryTags} onSave={updateCurrentMetadata} />}{note && detailsTab === 'cards' && <div className="empty-state"><strong>Flashcards will appear here.</strong></div>}{note && detailsTab === 'chat' && <NoteChatPanel key={note.path} libraryPath={library.path} document={note} onError={setError} />}</aside></>}
+      {panel === 'settings' && <><div className="right-panel-resizer" onPointerDown={startPanelResize} /><aside className="right-panel settings-panel" style={{ width: rightPanelWidth, flexBasis: rightPanelWidth }}><div className="panel-heading"><span>Settings</span><Button label="Close" variant="ghost" size="sm" isIconOnly icon={<X size={17} />} onClick={() => setPanel('none')} /></div><div className="panel-tabs"><button className={settingsTab === 'git' ? 'selected' : ''} onClick={() => setSettingsTab('git')}>Git</button><button className={settingsTab === 'mcp' ? 'selected' : ''} onClick={() => setSettingsTab('mcp')}>MCP</button><button className={settingsTab === 'llm' ? 'selected' : ''} onClick={() => setSettingsTab('llm')}>LLM</button></div>{settingsTab === 'git' ? <><div className="git-tabs panel-tabs"><button className={gitTab === 'changes' ? 'selected' : ''} onClick={() => setGitTab('changes')}>Changes</button><button className={gitTab === 'history' ? 'selected' : ''} onClick={() => setGitTab('history')}>History</button></div>{gitTab === 'changes' ? <div className="git-content">{git?.changes.length ? git.changes.map(change => <button className="git-change" key={change.path} onClick={() => void openNote(change.path)}><b>{change.status || 'M'}</b>{change.path}</button>) : <div className="empty-state"><GitBranch size={25} /><strong>No changes to commit</strong></div>}</div> : <div className="history">{git?.commits.length ? git.commits.map(commit => <article className="commit" key={commit.id}><strong>{commit.summary}</strong><span>{commit.authoredAt} · {commit.id}</span></article>) : <div className="empty-state"><GitBranch size={25} /><strong>No commits yet</strong></div>}</div>}</> : settingsTab === 'mcp' ? <McpSettings library={library} config={mcpConfig} /> : <LlmSettingsPanel onError={setError} />}</aside></>}
+    </section>
+    {newNoteOpen && <NewNoteDialog templates={templates} onCancel={() => setNewNoteOpen(false)} onCreate={(title, template) => void createNewNote(title, template)} />}
+    {fileAction && <FileActionDialog action={fileAction} onCancel={() => setFileAction(null)} onSubmit={name => void submitFileAction(name)} />}
+    {contextEntry && <div className="context-menu" style={{ left: contextEntry.x, top: contextEntry.y }}>{contextEntry.entry.kind === 'note' && <><button onClick={() => { setFileAction({ kind: 'rename', entry: contextEntry.entry }); closeContext(); }}>Rename</button><button onClick={() => { setFileAction({ kind: 'delete', entry: contextEntry.entry }); closeContext(); }}>Delete</button></>}{contextEntry.entry.kind === 'folder' && <><button onClick={() => { setActiveFolder(contextEntry.entry.path); setNewNoteOpen(true); closeContext(); }}>New note</button><button onClick={() => { setFileAction({ kind: 'renameFolder', entry: contextEntry.entry }); closeContext(); }}>Rename folder</button><button onClick={() => { setFileAction({ kind: 'delete', entry: contextEntry.entry }); closeContext(); }}>Delete folder</button></>}<button onClick={() => { setFileAction({ kind: 'folder', parentPath: contextEntry.entry.kind === 'folder' ? contextEntry.entry.path : contextEntry.entry.path.split('/').slice(0, -1).join('/') }); closeContext(); }}>New folder</button><button onClick={() => { void revealInFinder(library.path, contextEntry.entry.path).catch(reason => setError(String(reason))); closeContext(); }}>Reveal in Finder</button></div>}
+    {error && <div className="workspace-error" role="alert">{error}<button onClick={() => setError(null)} aria-label="Close error"><X size={15} /></button></div>}
+  </main>;
+}
+
+export default function App() {
+  const [activeLibrary, setActiveLibrary] = useState<LibrarySummary | null>(null);
+  const [recentLibraries, setRecentLibraries] = useState<RecentLibrary[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => { void getStartupState().then(state => { setActiveLibrary(state.activeLibrary); setRecentLibraries(state.recentLibraries); }).finally(() => setLoaded(true)); }, []);
+  if (!loaded) return <main className="app-shell" />;
+  if (!activeLibrary) return <LibraryChooser recentLibraries={recentLibraries} onOpen={setActiveLibrary} />;
+  return <Workspace library={activeLibrary} />;
+}

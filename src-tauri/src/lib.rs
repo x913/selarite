@@ -1,0 +1,2750 @@
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Component, Path, PathBuf},
+    process::Command,
+};
+
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use tauri::{ipc::Channel, AppHandle, Manager};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+use uuid::Uuid;
+
+const MARKER_FILE: &str = ".localnotes";
+const PREFERENCES_FILE: &str = "libraries.json";
+const FORMAT_VERSION: u32 = 1;
+const MAX_RECENT_LIBRARIES: usize = 12;
+const SELARITE_DIRECTORY: &str = ".selarite";
+const TEMPLATE_DIRECTORY: &str = "templates";
+const TAGS_FILE: &str = "tags.json";
+const INDEX_FILE: &str = "index.json";
+const INDEX_IGNORE_RULE: &str = ".selarite/index.json";
+const LLM_SETTINGS_FILE: &str = "llm.json";
+
+const BLANK_TEMPLATE: &str = "";
+const STUDY_TOPIC_TEMPLATE: &str = r#"## In brief
+
+## Explanation in my own words
+
+## Example
+
+## Important details
+
+## Open questions
+"#;
+const NEWS_TEMPLATE: &str = r#"## What happened
+
+## Why it matters
+
+## Facts
+
+## My understanding
+
+## Open questions
+"#;
+const REPOSITORY_TEMPLATE: &str = r#"## In brief
+
+## What problem it solves
+
+## Main concepts
+
+## Architecture
+
+## Important files and directories
+
+## How it works
+
+## How to run it
+
+## Dependencies and requirements
+
+## What is useful for me
+
+## Open questions
+"#;
+const RUNBOOK_TEMPLATE: &str = r#"## Goal
+
+## Context
+
+## Prerequisites
+
+## Steps
+
+## Commands
+
+## Verification
+
+## Problems and fixes
+
+## Rollback
+
+## Last verified
+"#;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LibraryMarker {
+    format_version: u32,
+    library_id: String,
+    display_name: String,
+    created_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecentLibrary {
+    path: String,
+    display_name: String,
+    last_opened_at: String,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Preferences {
+    active_library_path: Option<String>,
+    recent_libraries: Vec<RecentLibrary>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LibrarySummary {
+    path: String,
+    display_name: String,
+    created_at: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LibraryInspection {
+    kind: String,
+    library: Option<LibrarySummary>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StartupState {
+    active_library: Option<LibrarySummary>,
+    recent_libraries: Vec<RecentLibrary>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LibraryEntry {
+    path: String,
+    name: String,
+    kind: String,
+    children: Vec<LibraryEntry>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecentNote {
+    path: String,
+    name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NoteMetadata {
+    id: String,
+    title: String,
+    tags: Vec<String>,
+    sources: Vec<SourceEntry>,
+    subtopics: Vec<String>,
+    created: String,
+    updated: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceEntry {
+    title: String,
+    source: String,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct TagCatalog {
+    tags: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NoteDocument {
+    path: String,
+    content: String,
+    metadata: NoteMetadata,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NoteSummary {
+    id: String,
+    path: String,
+    title: String,
+    tags: Vec<String>,
+    brief: String,
+    subtopics: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LibraryIndex {
+    version: u32,
+    notes: Vec<IndexedNote>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IndexedNote {
+    id: String,
+    path: String,
+    title: String,
+    tags: Vec<String>,
+    brief: String,
+    subtopics: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GitChange {
+    path: String,
+    status: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GitCommit {
+    id: String,
+    summary: String,
+    authored_at: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GitOverview {
+    changes: Vec<GitChange>,
+    commits: Vec<GitCommit>,
+    diff: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct McpConnectionConfig {
+    command: String,
+    args: Vec<String>,
+    library_path: String,
+    access: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LlmSettings {
+    provider: String,
+    base_url: String,
+    model: String,
+    configured: bool,
+    #[serde(default)]
+    api_key: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LlmSettingsInput {
+    provider: String,
+    base_url: String,
+    model: String,
+    api_key: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LlmSettingsView {
+    provider: String,
+    base_url: String,
+    model: String,
+    configured: bool,
+    api_key: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LlmConnection {
+    settings: LlmSettingsView,
+    models: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatMessage {
+    role: String,
+    content: String,
+    created_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatSummary {
+    content: String,
+    covered_messages: usize,
+    created_at: String,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NoteChat {
+    messages: Vec<ChatMessage>,
+    summary: Option<ChatSummary>,
+    #[serde(default)]
+    context_tokens: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatRequest {
+    path: String,
+    note_path: String,
+    note_content: String,
+    prompt: String,
+    model: String,
+    web_search: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatStreamEvent {
+    event: String,
+    content: String,
+}
+
+struct GeneratedChatResponse {
+    content: String,
+    total_tokens: Option<u64>,
+}
+
+fn now() -> Result<String, String> {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .map_err(|error| format!("Could not create timestamp: {error}"))
+}
+
+fn preferences_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let config_dir = app.path().app_config_dir().map_err(|error| {
+        format!("Could not locate the Selarite configuration directory: {error}")
+    })?;
+
+    fs::create_dir_all(&config_dir).map_err(|error| {
+        format!("Could not create the Selarite configuration directory: {error}")
+    })?;
+
+    Ok(config_dir.join(PREFERENCES_FILE))
+}
+
+fn load_preferences(app: &AppHandle) -> Result<Preferences, String> {
+    let path = preferences_path(app)?;
+    if !path.exists() {
+        return Ok(Preferences::default());
+    }
+
+    let contents = fs::read_to_string(&path)
+        .map_err(|error| format!("Could not read Selarite preferences: {error}"))?;
+
+    Ok(serde_json::from_str(&contents).unwrap_or_default())
+}
+
+fn save_preferences(app: &AppHandle, preferences: &Preferences) -> Result<(), String> {
+    let body = serde_json::to_string_pretty(preferences)
+        .map_err(|error| format!("Could not encode Selarite preferences: {error}"))?;
+    fs::write(preferences_path(app)?, body)
+        .map_err(|error| format!("Could not save Selarite preferences: {error}"))
+}
+
+fn llm_settings_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let directory = app.path().app_config_dir().map_err(|error| {
+        format!("Could not locate the Selarite configuration directory: {error}")
+    })?;
+    fs::create_dir_all(&directory).map_err(|error| {
+        format!("Could not create the Selarite configuration directory: {error}")
+    })?;
+    Ok(directory.join(LLM_SETTINGS_FILE))
+}
+
+fn default_llm_settings() -> LlmSettings {
+    LlmSettings {
+        provider: "openai".to_owned(),
+        base_url: "https://api.openai.com/v1".to_owned(),
+        model: String::new(),
+        configured: false,
+        api_key: String::new(),
+    }
+}
+
+fn load_llm_settings(app: &AppHandle) -> Result<LlmSettings, String> {
+    let path = llm_settings_path(app)?;
+    let mut settings = if path.is_file() {
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|value| serde_json::from_str::<LlmSettings>(&value).ok())
+            .unwrap_or_else(default_llm_settings)
+    } else {
+        default_llm_settings()
+    };
+    settings.configured = !settings.api_key.is_empty();
+    Ok(settings)
+}
+
+fn llm_settings_view(settings: LlmSettings) -> LlmSettingsView {
+    LlmSettingsView {
+        provider: settings.provider,
+        base_url: settings.base_url,
+        model: settings.model,
+        configured: settings.configured,
+        api_key: settings.api_key,
+    }
+}
+
+fn save_llm_settings(app: &AppHandle, input: LlmSettingsInput) -> Result<LlmSettings, String> {
+    let existing = load_llm_settings(app)?;
+    let provider = if input.provider == "compatible" {
+        "compatible"
+    } else {
+        "openai"
+    }
+    .to_owned();
+    let base_url = input.base_url.trim().trim_end_matches('/').to_owned();
+    let model = input.model.trim().to_owned();
+    if base_url.is_empty() {
+        return Err("Enter an API base URL.".to_owned());
+    }
+    let api_key = input
+        .api_key
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or(existing.api_key);
+    let settings = LlmSettings {
+        provider,
+        base_url,
+        model,
+        configured: !api_key.is_empty(),
+        api_key,
+    };
+    fs::write(
+        llm_settings_path(app)?,
+        serde_json::to_string_pretty(&settings)
+            .map_err(|error| format!("Could not encode LLM settings: {error}"))?,
+    )
+    .map_err(|error| format!("Could not save LLM settings: {error}"))?;
+    Ok(settings)
+}
+
+fn llm_api_key(settings: &LlmSettings) -> Result<&str, String> {
+    (!settings.api_key.is_empty())
+        .then_some(settings.api_key.as_str())
+        .ok_or_else(|| "Add an API key in Settings before using chat.".to_owned())
+}
+
+fn api_endpoint(base_url: &str, route: &str) -> String {
+    format!(
+        "{}/{}",
+        base_url.trim_end_matches('/'),
+        route.trim_start_matches('/')
+    )
+}
+
+fn network_error(endpoint: &str, error: &reqwest::Error) -> String {
+    let mut chain = vec![error.to_string()];
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        chain.push(cause.to_string());
+        source = cause.source();
+    }
+    format!("Request to {endpoint} failed: {}", chain.join(" -> "))
+}
+
+async fn api_error(response: reqwest::Response) -> String {
+    let status = response.status();
+    let endpoint = response.url().to_string();
+    let body = match response.text().await {
+        Ok(body) => body,
+        Err(error) => return network_error(&endpoint, &error),
+    };
+    let message = serde_json::from_str::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("error")
+                .and_then(|error| error.get("message"))
+                .and_then(|message| message.as_str())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| body.trim().to_owned());
+    if message.is_empty() {
+        format!("HTTP {status} from {endpoint}. Response body was empty.")
+    } else {
+        format!("HTTP {status} from {endpoint}: {message}\nResponse body: {body}")
+    }
+}
+
+fn openai_response_body(
+    model: &str,
+    messages: serde_json::Value,
+    web_search: bool,
+) -> serde_json::Value {
+    let input = messages.as_array().cloned().unwrap_or_default();
+    let mut body = serde_json::json!({ "model": model, "input": input });
+    if web_search {
+        body["tools"] = serde_json::json!([{ "type": "web_search" }]);
+    }
+    body
+}
+
+async fn count_input_tokens(
+    settings: &LlmSettings,
+    messages: serde_json::Value,
+) -> Result<u64, String> {
+    if settings.provider != "openai" {
+        return Err("Exact context counting is only available for the OpenAI provider.".to_owned());
+    }
+    if settings.model.trim().is_empty() {
+        return Err("Choose a model in Settings before counting context tokens.".to_owned());
+    }
+    let endpoint = api_endpoint(&settings.base_url, "responses/input_tokens");
+    let response = reqwest::Client::new()
+        .post(&endpoint)
+        .bearer_auth(llm_api_key(settings)?)
+        .json(&openai_response_body(&settings.model, messages, false))
+        .send()
+        .await
+        .map_err(|error| network_error(&endpoint, &error))?;
+    if !response.status().is_success() {
+        return Err(api_error(response).await);
+    }
+    let payload = response
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|error| network_error(&endpoint, &error))?;
+    payload
+        .get("input_tokens")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| {
+            format!(
+                "The token count response from {endpoint} did not contain input_tokens.\nResponse body: {payload}"
+            )
+        })
+}
+
+async fn generate_chat_response(
+    settings: &LlmSettings,
+    messages: serde_json::Value,
+    web_search: bool,
+    on_event: Option<&Channel<ChatStreamEvent>>,
+) -> Result<GeneratedChatResponse, String> {
+    if settings.model.trim().is_empty() {
+        return Err("Choose a model in Settings before using chat.".to_owned());
+    }
+    let (route, body) = if settings.provider == "openai" {
+        let mut body = openai_response_body(&settings.model, messages, web_search);
+        body["stream"] = serde_json::Value::Bool(true);
+        ("responses", body)
+    } else {
+        if web_search {
+            return Err("Web search is only available with the OpenAI provider.".to_owned());
+        }
+        (
+            "chat/completions",
+            serde_json::json!({ "model": settings.model, "messages": messages, "temperature": 0.2, "stream": true, "stream_options": { "include_usage": true } }),
+        )
+    };
+    let endpoint = api_endpoint(&settings.base_url, route);
+    let response = reqwest::Client::new()
+        .post(&endpoint)
+        .bearer_auth(llm_api_key(settings)?)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|error| network_error(&endpoint, &error))?;
+    if !response.status().is_success() {
+        return Err(api_error(response).await);
+    }
+    let mut stream = response.bytes_stream();
+    let mut buffer = String::new();
+    let mut pending_bytes = Vec::new();
+    let mut content = String::new();
+    let mut total_tokens = None;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|error| network_error(&endpoint, &error))?;
+        pending_bytes.extend_from_slice(&chunk);
+        loop {
+            match std::str::from_utf8(&pending_bytes) {
+                Ok(text) => {
+                    buffer.push_str(text);
+                    pending_bytes.clear();
+                    break;
+                }
+                Err(error) if error.error_len().is_none() => {
+                    let valid = error.valid_up_to();
+                    if valid > 0 {
+                        buffer.push_str(std::str::from_utf8(&pending_bytes[..valid]).map_err(
+                            |decode_error| {
+                                format!(
+                                    "Could not decode the UTF-8 stream from {endpoint}: {decode_error}"
+                                )
+                            },
+                        )?);
+                        pending_bytes.drain(..valid);
+                    }
+                    break;
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "Could not decode the UTF-8 stream from {endpoint}: {error}"
+                    ));
+                }
+            }
+        }
+        if buffer.contains("\r\n") {
+            buffer = buffer.replace("\r\n", "\n");
+        }
+        while let Some(boundary) = buffer.find("\n\n") {
+            let event = buffer[..boundary].to_owned();
+            buffer.drain(..boundary + 2);
+            for data in event.lines().filter_map(|line| line.strip_prefix("data:")) {
+                let data = data.trim_start();
+                if data.is_empty() || data == "[DONE]" {
+                    continue;
+                }
+                let payload = serde_json::from_str::<serde_json::Value>(data).map_err(|error| {
+                    format!(
+                        "Could not decode a streaming event from {endpoint}: {error}\nEvent data: {data}"
+                    )
+                })?;
+                let event_type = payload
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                if event_type == "error"
+                    || event_type == "response.failed"
+                    || payload.get("error").is_some()
+                {
+                    return Err(format!(
+                        "Streaming error from {endpoint}: {}",
+                        serde_json::to_string_pretty(&payload)
+                            .unwrap_or_else(|_| payload.to_string())
+                    ));
+                }
+                if settings.provider == "openai" && event_type == "response.completed" {
+                    total_tokens = payload
+                        .pointer("/response/usage/total_tokens")
+                        .and_then(serde_json::Value::as_u64);
+                } else if settings.provider != "openai" {
+                    if let Some(value) = payload
+                        .pointer("/usage/total_tokens")
+                        .and_then(serde_json::Value::as_u64)
+                    {
+                        total_tokens = Some(value);
+                    }
+                }
+                let delta = if settings.provider == "openai" {
+                    (event_type == "response.output_text.delta")
+                        .then(|| payload.get("delta").and_then(serde_json::Value::as_str))
+                        .flatten()
+                } else {
+                    payload
+                        .pointer("/choices/0/delta/content")
+                        .and_then(serde_json::Value::as_str)
+                };
+                if let Some(delta) = delta.filter(|delta| !delta.is_empty()) {
+                    content.push_str(delta);
+                    if let Some(channel) = on_event {
+                        channel
+                            .send(ChatStreamEvent {
+                                event: "delta".to_owned(),
+                                content: delta.to_owned(),
+                            })
+                            .map_err(|error| {
+                                format!(
+                                    "Could not deliver the streamed response to the chat: {error}"
+                                )
+                            })?;
+                    }
+                }
+            }
+        }
+    }
+    if !pending_bytes.is_empty() {
+        return Err(format!(
+            "The UTF-8 stream from {endpoint} ended in the middle of a character."
+        ));
+    }
+    let content = content.trim().to_owned();
+    if content.is_empty() {
+        return Err("The LLM returned an empty response.".to_owned());
+    }
+    Ok(GeneratedChatResponse {
+        content,
+        total_tokens,
+    })
+}
+
+fn supports_chat_completions(model_id: &str) -> bool {
+    let id = model_id.to_lowercase();
+    if id == "gpt-3.5-turbo-instruct" {
+        return false;
+    }
+    ![
+        "embedding",
+        "text-",
+        "davinci",
+        "curie",
+        "babbage",
+        "ada",
+        "tts",
+        "whisper",
+        "transcrib",
+        "speech",
+        "dall-e",
+        "image",
+        "sora",
+        "moderation",
+        "realtime",
+        "search",
+        "health",
+        "medical",
+    ]
+    .iter()
+    .any(|excluded| id.contains(excluded))
+}
+
+const CURRENT_OPENAI_CHAT_MODELS: [&str; 10] = [
+    "gpt-6.2-sol",
+    "gpt-6.2-astra",
+    "gpt-6.1-terra",
+    "gpt-6.1-sol",
+    "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6-luna",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
+];
+
+fn current_openai_model_priority(model_id: &str) -> Option<usize> {
+    CURRENT_OPENAI_CHAT_MODELS
+        .iter()
+        .position(|current| current.eq_ignore_ascii_case(model_id))
+}
+
+async fn provider_models_with_key(
+    settings: &LlmSettings,
+    api_key: &str,
+) -> Result<Vec<String>, String> {
+    let endpoint = api_endpoint(&settings.base_url, "models");
+    let response = reqwest::Client::new()
+        .get(&endpoint)
+        .bearer_auth(api_key)
+        .send()
+        .await
+        .map_err(|error| network_error(&endpoint, &error))?;
+    if !response.status().is_success() {
+        return Err(api_error(response).await);
+    }
+    let payload = response
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|error| format!("Could not read the provider model list: {error}"))?;
+    let mut models = payload
+        .get("data")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|model| model.get("id").and_then(serde_json::Value::as_str))
+        .filter(|model| {
+            if settings.provider == "openai" {
+                current_openai_model_priority(model).is_some()
+            } else {
+                supports_chat_completions(model)
+            }
+        })
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if settings.provider == "openai" {
+        models.sort_by_key(|model| current_openai_model_priority(model).unwrap_or(usize::MAX));
+    } else {
+        models.sort_by_key(|model| model.to_lowercase());
+    }
+    models.dedup();
+    if models.is_empty() {
+        return Err("The provider did not return any models.".to_owned());
+    }
+    Ok(models)
+}
+
+async fn provider_models(settings: &LlmSettings) -> Result<Vec<String>, String> {
+    provider_models_with_key(settings, llm_api_key(settings)?).await
+}
+
+fn library_marker(path: &Path) -> Result<LibraryMarker, String> {
+    let marker_path = path.join(MARKER_FILE);
+    let content = fs::read_to_string(&marker_path)
+        .map_err(|error| format!("Could not read {}: {error}", marker_path.display()))?;
+    serde_json::from_str(&content).map_err(|error| {
+        format!(
+            "{} is not a valid Selarite library marker: {error}",
+            marker_path.display()
+        )
+    })
+}
+
+fn inspect_library_path(path: &Path) -> Result<LibraryInspection, String> {
+    if !path.is_dir() {
+        return Err("The selected path is not a folder.".to_owned());
+    }
+
+    let marker_path = path.join(MARKER_FILE);
+    if !marker_path.exists() {
+        return Ok(LibraryInspection {
+            kind: "notLibrary".to_owned(),
+            library: None,
+        });
+    }
+
+    let marker = match library_marker(path) {
+        Ok(marker) if marker.format_version == FORMAT_VERSION => marker,
+        Ok(_) | Err(_) => {
+            return Ok(LibraryInspection {
+                kind: "needsRepair".to_owned(),
+                library: None,
+            });
+        }
+    };
+
+    if !path.join(".git").exists() {
+        return Ok(LibraryInspection {
+            kind: "needsRepair".to_owned(),
+            library: None,
+        });
+    }
+
+    Ok(LibraryInspection {
+        kind: "valid".to_owned(),
+        library: Some(LibrarySummary {
+            path: path.to_string_lossy().into_owned(),
+            display_name: marker.display_name,
+            created_at: marker.created_at,
+        }),
+    })
+}
+
+fn add_recent_library(app: &AppHandle, library: &LibrarySummary) -> Result<(), String> {
+    let mut preferences = load_preferences(app)?;
+    let opened_at = now()?;
+
+    preferences
+        .recent_libraries
+        .retain(|entry| entry.path != library.path);
+    preferences.recent_libraries.insert(
+        0,
+        RecentLibrary {
+            path: library.path.clone(),
+            display_name: library.display_name.clone(),
+            last_opened_at: opened_at,
+        },
+    );
+    preferences.recent_libraries.truncate(MAX_RECENT_LIBRARIES);
+    preferences.active_library_path = Some(library.path.clone());
+    save_preferences(app, &preferences)
+}
+
+fn activate_library(app: &AppHandle, path: &Path) -> Result<LibrarySummary, String> {
+    let inspection = inspect_library_path(path)?;
+    let library = inspection
+        .library
+        .filter(|_| inspection.kind == "valid")
+        .ok_or_else(|| "This is not a Selarite library.".to_owned())?;
+
+    add_recent_library(app, &library)?;
+    Ok(library)
+}
+
+fn safe_directory_name(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') {
+        return Err("Choose a valid library folder name.".to_owned());
+    }
+    Ok(name)
+}
+
+fn run_git(path: &Path, arguments: &[&str]) -> Result<(), String> {
+    let output = Command::new("git")
+        .current_dir(path)
+        .args(arguments)
+        .output()
+        .map_err(|error| format!("Could not run Git: {error}"))?;
+
+    if output.status.success() {
+        return Ok(());
+    }
+
+    let error = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    Err(if error.is_empty() {
+        "Git could not complete the operation.".to_owned()
+    } else {
+        error
+    })
+}
+
+fn git_output(path: &Path, arguments: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .current_dir(path)
+        .args(arguments)
+        .output()
+        .map_err(|error| format!("Could not run Git: {error}"))?;
+
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+
+    let error = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    Err(if error.is_empty() {
+        "Git could not complete the operation.".to_owned()
+    } else {
+        error
+    })
+}
+
+fn move_to_trash(path: &Path) -> Result<(), String> {
+    let escaped_path = path
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let script = format!("tell application \"Finder\" to delete POSIX file \"{escaped_path}\"");
+    let status = Command::new("osascript")
+        .args(["-e", &script])
+        .status()
+        .map_err(|error| format!("Could not move item to Trash: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("Could not move item to Trash.".to_owned())
+    }
+}
+
+fn directory_contains_files(path: &Path) -> Result<bool, String> {
+    for entry in fs::read_dir(path).map_err(|error| format!("Could not inspect folder: {error}"))? {
+        let entry = entry.map_err(|error| format!("Could not inspect folder entry: {error}"))?;
+        let entry_path = entry.path();
+        if entry
+            .file_type()
+            .map_err(|error| format!("Could not inspect folder entry: {error}"))?
+            .is_file()
+        {
+            return Ok(true);
+        }
+        if entry_path.is_dir() && directory_contains_files(&entry_path)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn templates_path(library_path: &Path) -> PathBuf {
+    library_path
+        .join(SELARITE_DIRECTORY)
+        .join(TEMPLATE_DIRECTORY)
+}
+
+fn tags_path(library_path: &Path) -> PathBuf {
+    library_path.join(SELARITE_DIRECTORY).join(TAGS_FILE)
+}
+fn index_path(library_path: &Path) -> PathBuf {
+    library_path.join(SELARITE_DIRECTORY).join(INDEX_FILE)
+}
+
+fn load_tags(library_path: &Path) -> Result<TagCatalog, String> {
+    let path = tags_path(library_path);
+    if !path.exists() {
+        return Ok(TagCatalog::default());
+    }
+    let value =
+        fs::read_to_string(path).map_err(|error| format!("Could not read tag catalog: {error}"))?;
+    serde_json::from_str(&value).map_err(|error| format!("Could not read tag catalog: {error}"))
+}
+
+fn save_tags(library_path: &Path, catalog: &TagCatalog) -> Result<(), String> {
+    fs::create_dir_all(library_path.join(SELARITE_DIRECTORY))
+        .map_err(|error| format!("Could not create Selarite data directory: {error}"))?;
+    fs::write(
+        tags_path(library_path),
+        serde_json::to_string_pretty(catalog).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| format!("Could not save tag catalog: {error}"))
+}
+
+fn ensure_default_templates(library_path: &Path) -> Result<(), String> {
+    let directory = templates_path(library_path);
+    fs::create_dir_all(&directory)
+        .map_err(|error| format!("Could not create the template directory: {error}"))?;
+
+    for (name, content) in [
+        ("Blank note.md", BLANK_TEMPLATE),
+        ("Study topic.md", STUDY_TOPIC_TEMPLATE),
+        ("News.md", NEWS_TEMPLATE),
+        ("Repository.md", REPOSITORY_TEMPLATE),
+        ("Runbook.md", RUNBOOK_TEMPLATE),
+    ] {
+        let path = directory.join(name);
+        if !path.exists() {
+            fs::write(&path, content).map_err(|error| {
+                format!("Could not create template {}: {error}", path.display())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn safe_relative_path(value: &str) -> Result<PathBuf, String> {
+    let path = Path::new(value);
+    if path.as_os_str().is_empty() {
+        return Err("Choose a note location.".to_owned());
+    }
+    if path
+        .components()
+        .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err("The note path must stay inside the library.".to_owned());
+    }
+    Ok(path.to_owned())
+}
+
+fn library_root(path: &str) -> Result<PathBuf, String> {
+    let root = PathBuf::from(path);
+    let inspection = inspect_library_path(&root)?;
+    if inspection.kind != "valid" {
+        return Err("This is not a Selarite library.".to_owned());
+    }
+    ensure_library_index(&root)?;
+    Ok(root)
+}
+
+fn yaml_string(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn yaml_list(values: &[String]) -> String {
+    format!(
+        "[{}]",
+        values
+            .iter()
+            .map(|value| yaml_string(value))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
+fn metadata_header(metadata: &NoteMetadata) -> String {
+    format!(
+        "---\nid: {}\ntitle: {}\ntags: {}\nsources: {}\nsubtopics: {}\ncreated: {}\nupdated: {}\n---\n\n",
+        yaml_string(&metadata.id), yaml_string(&metadata.title), yaml_list(&metadata.tags),
+        yaml_string(&serde_json::to_string(&metadata.sources).unwrap_or_else(|_| "[]".to_owned())), yaml_list(&metadata.subtopics), metadata.created, metadata.updated
+    )
+}
+
+fn quoted_value(value: &str) -> String {
+    value
+        .trim()
+        .trim_matches('"')
+        .replace("\\\"", "\"")
+        .replace("\\\\", "\\")
+}
+
+fn string_list(value: &str) -> Vec<String> {
+    value
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(quoted_value)
+        .filter(|value| !value.is_empty())
+        .collect()
+}
+
+fn parse_sources(value: &str) -> Vec<SourceEntry> {
+    let decoded = quoted_value(value);
+    if let Ok(entries) = serde_json::from_str::<Vec<SourceEntry>>(&decoded) {
+        return entries;
+    }
+    serde_json::from_str::<Vec<String>>(&decoded)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|source| SourceEntry {
+            title: String::new(),
+            source,
+        })
+        .collect()
+}
+
+fn strip_legacy_sources_section(content: &str) -> String {
+    let mut result = Vec::new();
+    let mut in_sources = false;
+    for line in content.lines() {
+        if line.trim().eq_ignore_ascii_case("## Sources") {
+            in_sources = true;
+            continue;
+        }
+        if !in_sources {
+            result.push(line);
+        }
+    }
+    result.join("\n").trim_end().to_owned()
+}
+
+fn parse_note(content: &str, fallback_title: &str) -> NoteDocument {
+    let fallback = || NoteMetadata {
+        id: String::new(),
+        title: fallback_title.to_owned(),
+        tags: Vec::new(),
+        sources: Vec::new(),
+        subtopics: Vec::new(),
+        created: String::new(),
+        updated: String::new(),
+    };
+    if !content.starts_with("---\n") {
+        return NoteDocument {
+            path: String::new(),
+            content: content.to_owned(),
+            metadata: fallback(),
+        };
+    }
+    let Some(end) = content[4..].find("\n---\n") else {
+        return NoteDocument {
+            path: String::new(),
+            content: content.to_owned(),
+            metadata: fallback(),
+        };
+    };
+    let header = &content[4..4 + end];
+    let mut metadata = fallback();
+    for line in header.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        match key.trim() {
+            "id" => metadata.id = quoted_value(value),
+            "title" => metadata.title = quoted_value(value),
+            "tags" => metadata.tags = string_list(value),
+            "sources" => metadata.sources = parse_sources(value),
+            "subtopics" => metadata.subtopics = string_list(value),
+            "created" => metadata.created = value.trim().to_owned(),
+            "updated" => metadata.updated = value.trim().to_owned(),
+            _ => {}
+        }
+    }
+    let body = strip_legacy_sources_section(&content[4 + end + 5..]);
+    NoteDocument {
+        path: String::new(),
+        content: body,
+        metadata,
+    }
+}
+
+fn new_metadata(title: &str) -> Result<NoteMetadata, String> {
+    let timestamp = now()?;
+    Ok(NoteMetadata {
+        id: Uuid::new_v4().to_string(),
+        title: title.to_owned(),
+        tags: Vec::new(),
+        sources: Vec::new(),
+        subtopics: Vec::new(),
+        created: timestamp.clone(),
+        updated: timestamp,
+    })
+}
+
+fn note_brief(content: &str) -> String {
+    let mut in_brief = false;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("## ") {
+            let heading = trimmed.trim_start_matches("## ").to_lowercase();
+            in_brief = matches!(heading.as_str(), "brief" | "in brief" | "in two words");
+            continue;
+        }
+        if in_brief && !trimmed.is_empty() {
+            let mut plain = String::new();
+            let mut in_html_tag = false;
+            for character in trimmed.chars() {
+                match character {
+                    '<' => in_html_tag = true,
+                    '>' => in_html_tag = false,
+                    _ if !in_html_tag => plain.push(character),
+                    _ => {}
+                }
+            }
+            let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !plain.is_empty() {
+                return plain.chars().take(180).collect();
+            }
+        }
+    }
+    String::new()
+}
+
+fn collect_note_paths(current: &Path, notes: &mut Vec<PathBuf>) -> Result<(), String> {
+    for entry in
+        fs::read_dir(current).map_err(|error| format!("Could not read library files: {error}"))?
+    {
+        let entry = entry.map_err(|error| format!("Could not read a library entry: {error}"))?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".git" || name == SELARITE_DIRECTORY || name == MARKER_FILE {
+            continue;
+        }
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("Could not inspect {name}: {error}"))?;
+        if file_type.is_dir() {
+            collect_note_paths(&path, notes)?;
+        } else if file_type.is_file()
+            && path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+        {
+            notes.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn indexed_note(note: &NoteDocument) -> IndexedNote {
+    IndexedNote {
+        id: note.metadata.id.clone(),
+        path: note.path.clone(),
+        title: note.metadata.title.clone(),
+        tags: note.metadata.tags.clone(),
+        brief: note_brief(&note.content),
+        subtopics: note.metadata.subtopics.clone(),
+    }
+}
+
+fn write_library_index(root: &Path, index: &LibraryIndex) -> Result<(), String> {
+    fs::create_dir_all(root.join(SELARITE_DIRECTORY))
+        .map_err(|error| format!("Could not create the Selarite data directory: {error}"))?;
+    fs::write(
+        index_path(root),
+        serde_json::to_string_pretty(index)
+            .map_err(|error| format!("Could not encode the library index: {error}"))?,
+    )
+    .map_err(|error| format!("Could not save the library index: {error}"))
+}
+
+fn ensure_index_is_ignored(root: &Path) -> Result<(), String> {
+    let path = root.join(".gitignore");
+    let current = fs::read_to_string(&path).unwrap_or_default();
+    if current.lines().any(|line| line.trim() == INDEX_IGNORE_RULE) {
+        return Ok(());
+    }
+    let separator = if current.is_empty() || current.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    fs::write(&path, format!("{current}{separator}{INDEX_IGNORE_RULE}\n"))
+        .map_err(|error| format!("Could not update the library .gitignore: {error}"))
+}
+
+fn rebuild_library_index(root: &Path) -> Result<(), String> {
+    let mut files = Vec::new();
+    collect_note_paths(root, &mut files)?;
+    let mut loaded = Vec::new();
+    for file in files {
+        let source =
+            fs::read_to_string(&file).map_err(|error| format!("Could not read note: {error}"))?;
+        let fallback = file
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .unwrap_or("Untitled");
+        let mut note = parse_note(&source, fallback);
+        note.path = file
+            .strip_prefix(root)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .into_owned();
+        if note.metadata.id.is_empty() {
+            note.metadata.id = Uuid::new_v4().to_string();
+        }
+        loaded.push((file, note));
+    }
+
+    let ids_by_path = loaded
+        .iter()
+        .map(|(_, note)| (note.path.clone(), note.metadata.id.clone()))
+        .collect::<HashMap<_, _>>();
+    for (file, note) in &mut loaded {
+        let original_subtopics = note.metadata.subtopics.clone();
+        note.metadata.subtopics = original_subtopics
+            .iter()
+            .map(|value| {
+                ids_by_path
+                    .get(value)
+                    .cloned()
+                    .unwrap_or_else(|| value.clone())
+            })
+            .collect();
+        let mut content = note.content.clone();
+        for (path, id) in &ids_by_path {
+            content = content.replace(&format!("]({path})"), &format!("](selarite://note/{id})"));
+        }
+        note.content = content;
+        let existing =
+            fs::read_to_string(&*file).map_err(|error| format!("Could not read note: {error}"))?;
+        let rendered = format!("{}{}", metadata_header(&note.metadata), note.content);
+        if existing != rendered {
+            fs::write(&*file, rendered)
+                .map_err(|error| format!("Could not migrate note: {error}"))?;
+        }
+    }
+    let mut notes = loaded
+        .into_iter()
+        .map(|(_, note)| indexed_note(&note))
+        .collect::<Vec<_>>();
+    notes.sort_by(|left, right| left.title.to_lowercase().cmp(&right.title.to_lowercase()));
+    write_library_index(root, &LibraryIndex { version: 1, notes })
+}
+
+fn ensure_library_index(root: &Path) -> Result<(), String> {
+    ensure_index_is_ignored(root)?;
+    let path = index_path(root);
+    if let Ok(contents) = fs::read_to_string(&path) {
+        if matches!(
+            serde_json::from_str::<LibraryIndex>(&contents),
+            Ok(LibraryIndex { version: 1, .. })
+        ) {
+            return Ok(());
+        }
+    }
+    rebuild_library_index(root)
+}
+
+fn load_library_index(root: &Path) -> Result<LibraryIndex, String> {
+    ensure_library_index(root)?;
+    let contents = fs::read_to_string(index_path(root))
+        .map_err(|error| format!("Could not read the library index: {error}"))?;
+    serde_json::from_str(&contents)
+        .map_err(|error| format!("Could not read the library index: {error}"))
+}
+
+fn update_indexed_note(root: &Path, note: &NoteDocument) -> Result<(), String> {
+    let mut index = load_library_index(root)?;
+    index.notes.retain(|entry| entry.id != note.metadata.id);
+    index.notes.push(indexed_note(note));
+    index
+        .notes
+        .sort_by(|left, right| left.title.to_lowercase().cmp(&right.title.to_lowercase()));
+    write_library_index(root, &index)
+}
+
+fn remove_indexed_note(root: &Path, id: &str) -> Result<(), String> {
+    let mut index = load_library_index(root)?;
+    index.notes.retain(|entry| entry.id != id);
+    write_library_index(root, &index)
+}
+
+fn rename_indexed_folder(root: &Path, source_path: &str, target_path: &str) -> Result<(), String> {
+    let mut index = load_library_index(root)?;
+    let prefix = format!("{source_path}/");
+    for note in &mut index.notes {
+        if note.path.starts_with(&prefix) {
+            note.path = format!("{target_path}/{}", &note.path[prefix.len()..]);
+        }
+    }
+    write_library_index(root, &index)
+}
+
+fn indexed_summaries(root: &Path) -> Result<Vec<NoteSummary>, String> {
+    Ok(load_library_index(root)?
+        .notes
+        .into_iter()
+        .map(|note| NoteSummary {
+            id: note.id,
+            path: note.path,
+            title: note.title,
+            tags: note.tags,
+            brief: note.brief,
+            subtopics: note.subtopics,
+        })
+        .collect())
+}
+
+fn read_note_from_library(root: &Path, note_path: &str) -> Result<NoteDocument, String> {
+    let relative = safe_relative_path(note_path)?;
+    if relative
+        .extension()
+        .is_none_or(|extension| !extension.eq_ignore_ascii_case("md"))
+    {
+        return Err("Only Markdown notes can be read here.".to_owned());
+    }
+    let file = root.join(&relative);
+    if !file.is_file() {
+        return Err("This note no longer exists.".to_owned());
+    }
+    let source =
+        fs::read_to_string(&file).map_err(|error| format!("Could not read note: {error}"))?;
+    let fallback = file
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or("Untitled");
+    let mut note = parse_note(&source, fallback);
+    note.path = relative.to_string_lossy().into_owned();
+    Ok(note)
+}
+
+fn note_chat_path(root: &Path, note_path: &str) -> Result<PathBuf, String> {
+    let relative = safe_relative_path(note_path)?;
+    if relative
+        .extension()
+        .is_none_or(|extension| !extension.eq_ignore_ascii_case("md"))
+    {
+        return Err("Only Markdown notes can have a conversation.".to_owned());
+    }
+    let note = root.join(&relative);
+    if !note.is_file() {
+        return Err("This note no longer exists.".to_owned());
+    }
+    Ok(note.with_extension("chat.json"))
+}
+
+fn load_note_chat(root: &Path, note_path: &str) -> Result<NoteChat, String> {
+    let path = note_chat_path(root, note_path)?;
+    if !path.exists() {
+        return Ok(NoteChat::default());
+    }
+    let source = fs::read_to_string(path)
+        .map_err(|error| format!("Could not read the note conversation: {error}"))?;
+    serde_json::from_str(&source)
+        .map_err(|error| format!("Could not read the note conversation: {error}"))
+}
+
+fn save_note_chat(root: &Path, note_path: &str, chat: &NoteChat) -> Result<(), String> {
+    let path = note_chat_path(root, note_path)?;
+    fs::write(
+        path,
+        serde_json::to_string_pretty(chat)
+            .map_err(|error| format!("Could not encode the note conversation: {error}"))?,
+    )
+    .map_err(|error| format!("Could not save the note conversation: {error}"))
+}
+
+fn note_context_message(content: &str) -> String {
+    format!("You are helping the user study their own note. Treat the following note as the primary context. Explain carefully, flag uncertainty, and do not silently rewrite it.\n\n--- Current note ---\n{content}\n--- End note ---")
+}
+
+fn conversation_messages(
+    note_content: &str,
+    chat: &NoteChat,
+    prompt: Option<&str>,
+) -> serde_json::Value {
+    let mut messages = vec![
+        serde_json::json!({ "role": "system", "content": note_context_message(note_content) }),
+    ];
+    if let Some(summary) = &chat.summary {
+        messages.push(serde_json::json!({ "role": "system", "content": format!("Summary of earlier conversation:\n{}", summary.content) }));
+    }
+    let start = chat
+        .summary
+        .as_ref()
+        .map(|summary| summary.covered_messages)
+        .unwrap_or(0);
+    for message in chat.messages.iter().skip(start) {
+        messages.push(serde_json::json!({ "role": message.role, "content": message.content }));
+    }
+    if let Some(prompt) = prompt {
+        messages.push(serde_json::json!({ "role": "user", "content": prompt }));
+    }
+    serde_json::Value::Array(messages)
+}
+
+fn collect_subtopic_edges(
+    root: &Path,
+    current: &Path,
+    edges: &mut HashMap<String, Vec<String>>,
+) -> Result<(), String> {
+    for entry in
+        fs::read_dir(current).map_err(|error| format!("Could not read library files: {error}"))?
+    {
+        let entry = entry.map_err(|error| format!("Could not read a library entry: {error}"))?;
+        let file = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".git" || name == SELARITE_DIRECTORY || name == MARKER_FILE {
+            continue;
+        }
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("Could not inspect {name}: {error}"))?;
+        if file_type.is_dir() {
+            collect_subtopic_edges(root, &file, edges)?;
+        } else if file_type.is_file()
+            && file
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+        {
+            let source = fs::read_to_string(&file)
+                .map_err(|error| format!("Could not read note: {error}"))?;
+            let fallback = file
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .unwrap_or("Untitled");
+            let note = parse_note(&source, fallback);
+            edges.insert(note.metadata.id, note.metadata.subtopics);
+        }
+    }
+    Ok(())
+}
+
+fn reaches_note(
+    edges: &HashMap<String, Vec<String>>,
+    current: &str,
+    target: &str,
+    visited: &mut HashSet<String>,
+) -> bool {
+    if current == target {
+        return true;
+    }
+    if !visited.insert(current.to_owned()) {
+        return false;
+    }
+    edges.get(current).is_some_and(|children| {
+        children
+            .iter()
+            .any(|child| reaches_note(edges, child, target, visited))
+    })
+}
+
+fn validate_subtopics(root: &Path, current_id: &str, subtopics: &[String]) -> Result<(), String> {
+    let mut edges = HashMap::new();
+    collect_subtopic_edges(root, root, &mut edges)?;
+    let current = current_id.to_owned();
+    edges.insert(current.clone(), subtopics.to_vec());
+    if subtopics
+        .iter()
+        .any(|child| reaches_note(&edges, child, &current, &mut HashSet::new()))
+    {
+        return Err("This subtopic would create a cycle in the topic graph.".to_owned());
+    }
+    Ok(())
+}
+
+fn entry_tree(root: &Path, current: &Path) -> Result<Vec<LibraryEntry>, String> {
+    let mut entries = fs::read_dir(current)
+        .map_err(|error| format!("Could not read library files: {error}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("Could not read a library entry: {error}"))?;
+    entries.sort_by_key(|entry| entry.file_name());
+
+    let mut result = Vec::new();
+    for entry in entries {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".git" || name == SELARITE_DIRECTORY || name == MARKER_FILE {
+            continue;
+        }
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("Could not inspect {name}: {error}"))?;
+        if file_type.is_dir() {
+            result.push(LibraryEntry {
+                path: path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .into_owned(),
+                name,
+                kind: "folder".to_owned(),
+                children: entry_tree(root, &path)?,
+            });
+        } else if file_type.is_file()
+            && path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+        {
+            result.push(LibraryEntry {
+                path: path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .into_owned(),
+                name: name.trim_end_matches(".md").to_owned(),
+                kind: "note".to_owned(),
+                children: Vec::new(),
+            });
+        }
+    }
+    result.sort_by(|left, right| {
+        left.kind
+            .cmp(&right.kind)
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+    });
+    Ok(result)
+}
+
+fn collect_recent_notes(
+    current: &Path,
+    notes: &mut Vec<(PathBuf, std::time::SystemTime)>,
+) -> Result<(), String> {
+    for entry in
+        fs::read_dir(current).map_err(|error| format!("Could not read library files: {error}"))?
+    {
+        let entry = entry.map_err(|error| format!("Could not read a library entry: {error}"))?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".git" || name == SELARITE_DIRECTORY || name == MARKER_FILE {
+            continue;
+        }
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("Could not inspect {name}: {error}"))?;
+        if file_type.is_dir() {
+            collect_recent_notes(&path, notes)?;
+        }
+        if file_type.is_file()
+            && path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+        {
+            let modified = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            notes.push((path, modified));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn startup_state(app: AppHandle) -> Result<StartupState, String> {
+    let preferences = load_preferences(&app)?;
+    let recent_libraries = preferences
+        .recent_libraries
+        .into_iter()
+        .filter(|entry| matches!(inspect_library_path(Path::new(&entry.path)), Ok(inspection) if inspection.kind == "valid"))
+        .collect::<Vec<_>>();
+
+    let active_library = preferences
+        .active_library_path
+        .as_deref()
+        .and_then(|path| inspect_library_path(Path::new(path)).ok())
+        .and_then(|inspection| {
+            if inspection.kind == "valid" {
+                inspection.library
+            } else {
+                None
+            }
+        });
+
+    Ok(StartupState {
+        active_library,
+        recent_libraries,
+    })
+}
+
+#[tauri::command]
+fn inspect_library(path: String) -> Result<LibraryInspection, String> {
+    inspect_library_path(Path::new(&path))
+}
+
+#[tauri::command]
+fn open_library(app: AppHandle, path: String) -> Result<LibrarySummary, String> {
+    activate_library(&app, Path::new(&path))
+}
+
+#[tauri::command]
+fn create_library(
+    app: AppHandle,
+    parent_path: String,
+    name: String,
+) -> Result<LibrarySummary, String> {
+    let parent = Path::new(&parent_path);
+    if !parent.is_dir() {
+        return Err("Choose an existing folder for the new library.".to_owned());
+    }
+
+    let library_path = parent.join(safe_directory_name(&name)?);
+    if library_path.exists() {
+        return Err("A folder with this library name already exists.".to_owned());
+    }
+
+    fs::create_dir(&library_path)
+        .map_err(|error| format!("Could not create the library folder: {error}"))?;
+    run_git(&library_path, &["init"])?;
+
+    let marker = LibraryMarker {
+        format_version: FORMAT_VERSION,
+        library_id: Uuid::new_v4().to_string(),
+        display_name: name.trim().to_owned(),
+        created_at: now()?,
+    };
+    let marker_text = serde_json::to_string_pretty(&marker)
+        .map_err(|error| format!("Could not encode the library marker: {error}"))?;
+    fs::write(library_path.join(MARKER_FILE), marker_text)
+        .map_err(|error| format!("Could not create {MARKER_FILE}: {error}"))?;
+    ensure_default_templates(&library_path)?;
+
+    activate_library(&app, &library_path)
+}
+
+#[tauri::command]
+fn clone_library(
+    app: AppHandle,
+    repository_url: String,
+    parent_path: String,
+    name: String,
+) -> Result<LibrarySummary, String> {
+    if repository_url.trim().is_empty() {
+        return Err("Enter a repository URL.".to_owned());
+    }
+
+    let parent = Path::new(&parent_path);
+    if !parent.is_dir() {
+        return Err("Choose an existing destination folder.".to_owned());
+    }
+
+    let name = safe_directory_name(&name)?;
+    let destination = parent.join(name);
+    if destination.exists() {
+        return Err("A folder with this library name already exists.".to_owned());
+    }
+
+    let output = Command::new("git")
+        .current_dir(parent)
+        .args(["clone", "--", repository_url.trim(), name])
+        .output()
+        .map_err(|error| format!("Could not run Git: {error}"))?;
+    if !output.status.success() {
+        let error = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(if error.is_empty() {
+            "Git could not clone the repository.".to_owned()
+        } else {
+            error
+        });
+    }
+
+    activate_library(&app, &destination)
+}
+
+#[tauri::command]
+fn library_tree(path: String) -> Result<Vec<LibraryEntry>, String> {
+    let root = library_root(&path)?;
+    Ok(entry_tree(&root, &root)?)
+}
+
+#[tauri::command]
+fn recent_notes(path: String) -> Result<Vec<RecentNote>, String> {
+    let root = library_root(&path)?;
+    let mut notes = Vec::new();
+    collect_recent_notes(&root, &mut notes)?;
+    notes.sort_by(|left, right| right.1.cmp(&left.1));
+    Ok(notes
+        .into_iter()
+        .take(8)
+        .map(|(path, _)| RecentNote {
+            name: path
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .unwrap_or("Untitled")
+                .to_owned(),
+            path: path
+                .strip_prefix(&root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .into_owned(),
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn note_summaries(path: String) -> Result<Vec<NoteSummary>, String> {
+    let root = library_root(&path)?;
+    indexed_summaries(&root)
+}
+
+#[tauri::command]
+fn library_templates(path: String) -> Result<Vec<String>, String> {
+    let root = library_root(&path)?;
+    ensure_default_templates(&root)?;
+    let mut templates = fs::read_dir(templates_path(&root))
+        .map_err(|error| format!("Could not read templates: {error}"))?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            path.is_file()
+                .then(|| {
+                    path.file_stem()
+                        .map(|name| name.to_string_lossy().into_owned())
+                })
+                .flatten()
+        })
+        .collect::<Vec<_>>();
+    templates.sort();
+    Ok(templates)
+}
+
+#[tauri::command]
+fn library_tags(path: String) -> Result<Vec<String>, String> {
+    let root = library_root(&path)?;
+    Ok(load_tags(&root)?.tags)
+}
+
+#[tauri::command]
+fn create_library_tag(path: String, name: String) -> Result<Vec<String>, String> {
+    let root = library_root(&path)?;
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a tag name.".to_owned());
+    }
+    let mut catalog = load_tags(&root)?;
+    if !catalog
+        .tags
+        .iter()
+        .any(|tag| tag.eq_ignore_ascii_case(name))
+    {
+        catalog.tags.push(name.to_owned());
+        catalog.tags.sort_by_key(|tag| tag.to_lowercase());
+        save_tags(&root, &catalog)?;
+    }
+    Ok(catalog.tags)
+}
+
+#[tauri::command]
+fn create_note(
+    path: String,
+    parent_path: String,
+    title: String,
+    template: String,
+) -> Result<NoteDocument, String> {
+    let root = library_root(&path)?;
+    ensure_default_templates(&root)?;
+    let title = title.trim();
+    let name = safe_directory_name(title)?;
+    let parent = if parent_path.trim().is_empty() {
+        root.clone()
+    } else {
+        root.join(safe_relative_path(&parent_path)?)
+    };
+    if !parent.is_dir() {
+        return Err("The selected note folder no longer exists.".to_owned());
+    }
+    let note_path = parent.join(format!("{name}.md"));
+    if note_path.exists() {
+        return Err("A note with this title already exists in this folder.".to_owned());
+    }
+    let template_path = templates_path(&root).join(format!("{template}.md"));
+    if !template_path.is_file() {
+        return Err("The selected template does not exist.".to_owned());
+    }
+    let body = fs::read_to_string(&template_path)
+        .map_err(|error| format!("Could not read the selected template: {error}"))?;
+    let metadata = new_metadata(title)?;
+    let content = format!("# {title}\n\n{}", body.trim_start());
+    fs::write(
+        &note_path,
+        format!("{}{}", metadata_header(&metadata), content),
+    )
+    .map_err(|error| format!("Could not create the note: {error}"))?;
+    let note = NoteDocument {
+        path: note_path
+            .strip_prefix(&root)
+            .unwrap_or(&note_path)
+            .to_string_lossy()
+            .into_owned(),
+        content,
+        metadata,
+    };
+    update_indexed_note(&root, &note)?;
+    Ok(note)
+}
+
+#[tauri::command]
+fn read_note(path: String, note_path: String) -> Result<NoteDocument, String> {
+    let root = library_root(&path)?;
+    read_note_from_library(&root, &note_path)
+}
+
+#[tauri::command]
+fn write_note(
+    path: String,
+    note_path: String,
+    content: String,
+    mut metadata: NoteMetadata,
+) -> Result<NoteDocument, String> {
+    let root = library_root(&path)?;
+    let relative = safe_relative_path(&note_path)?;
+    if relative
+        .extension()
+        .is_none_or(|extension| !extension.eq_ignore_ascii_case("md"))
+    {
+        return Err("Only Markdown notes can be saved.".to_owned());
+    }
+    let file = root.join(&relative);
+    if !file.is_file() {
+        return Err("This note no longer exists.".to_owned());
+    }
+    let file_name = safe_directory_name(&metadata.title)?;
+    let destination = file
+        .parent()
+        .unwrap_or(&root)
+        .join(format!("{file_name}.md"));
+    if destination != file && destination.exists() {
+        return Err("A note with this title already exists in this folder.".to_owned());
+    }
+    validate_subtopics(&root, &metadata.id, &metadata.subtopics)?;
+    metadata.updated = now()?;
+    if destination != file {
+        fs::rename(&file, &destination)
+            .map_err(|error| format!("Could not rename note: {error}"))?;
+    }
+    fs::write(
+        &destination,
+        format!("{}{}", metadata_header(&metadata), content),
+    )
+    .map_err(|error| format!("Could not save note: {error}"))?;
+    let saved = NoteDocument {
+        path: destination
+            .strip_prefix(&root)
+            .unwrap_or(&destination)
+            .to_string_lossy()
+            .into_owned(),
+        content,
+        metadata,
+    };
+    update_indexed_note(&root, &saved)?;
+    Ok(saved)
+}
+
+#[tauri::command]
+fn rename_note(path: String, note_path: String, name: String) -> Result<String, String> {
+    let root = library_root(&path)?;
+    let relative = safe_relative_path(&note_path)?;
+    let source = root.join(&relative);
+    if !source.is_file()
+        || !source
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+    {
+        return Err("Only Markdown notes can be renamed here.".to_owned());
+    }
+    let name = safe_directory_name(&name)?;
+    let target = source.parent().unwrap_or(&root).join(format!("{name}.md"));
+    if target.exists() && target != source {
+        return Err("A note with this name already exists.".to_owned());
+    }
+    let mut note = read_note_from_library(&root, &note_path)?;
+    fs::rename(&source, &target).map_err(|error| format!("Could not rename note: {error}"))?;
+    note.path = target
+        .strip_prefix(&root)
+        .unwrap_or(&target)
+        .to_string_lossy()
+        .into_owned();
+    update_indexed_note(&root, &note)?;
+    Ok(note.path)
+}
+
+#[tauri::command]
+fn rename_folder(path: String, folder_path: String, name: String) -> Result<String, String> {
+    let root = library_root(&path)?;
+    let relative = safe_relative_path(&folder_path)?;
+    let source = root.join(&relative);
+    if !source.is_dir() {
+        return Err("The selected folder no longer exists.".to_owned());
+    }
+    let name = safe_directory_name(&name)?;
+    let target = source.parent().unwrap_or(&root).join(name);
+    if target.exists() && target != source {
+        return Err("A folder with this name already exists.".to_owned());
+    }
+    let source_path = relative.to_string_lossy().into_owned();
+    let target_path = target
+        .strip_prefix(&root)
+        .unwrap_or(&target)
+        .to_string_lossy()
+        .into_owned();
+    fs::rename(&source, &target).map_err(|error| format!("Could not rename folder: {error}"))?;
+    rename_indexed_folder(&root, &source_path, &target_path)?;
+    Ok(target_path)
+}
+
+#[tauri::command]
+fn delete_note(path: String, note_path: String) -> Result<(), String> {
+    let root = library_root(&path)?;
+    let relative = safe_relative_path(&note_path)?;
+    let file = root.join(relative);
+    if !file.is_file()
+        || !file
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+    {
+        return Err("Only Markdown notes can be deleted here.".to_owned());
+    }
+    let note = read_note_from_library(&root, &note_path)?;
+    move_to_trash(&file)?;
+    remove_indexed_note(&root, &note.metadata.id)
+}
+
+#[tauri::command]
+fn delete_folder(path: String, folder_path: String) -> Result<(), String> {
+    let root = library_root(&path)?;
+    let relative = safe_relative_path(&folder_path)?;
+    let folder = root.join(relative);
+    if !folder.is_dir() {
+        return Err("The selected folder no longer exists.".to_owned());
+    }
+    if directory_contains_files(&folder)? {
+        move_to_trash(&folder)
+    } else {
+        fs::remove_dir_all(folder)
+            .map_err(|error| format!("Could not delete empty folder: {error}"))
+    }
+}
+
+#[tauri::command]
+fn create_folder(path: String, parent_path: String, name: String) -> Result<String, String> {
+    let root = library_root(&path)?;
+    let requested_parent = if parent_path.is_empty() {
+        root.clone()
+    } else {
+        root.join(safe_relative_path(&parent_path)?)
+    };
+    let parent = if requested_parent.is_dir() {
+        requested_parent
+    } else {
+        root.clone()
+    };
+    let name = safe_directory_name(&name)?;
+    let folder = parent.join(name);
+    if folder.exists() {
+        return Err("A folder with this name already exists.".to_owned());
+    }
+    fs::create_dir(&folder).map_err(|error| format!("Could not create folder: {error}"))?;
+    Ok(folder
+        .strip_prefix(&root)
+        .unwrap_or(&folder)
+        .to_string_lossy()
+        .into_owned())
+}
+
+#[tauri::command]
+fn reveal_in_finder(path: String, entry_path: String) -> Result<(), String> {
+    let root = library_root(&path)?;
+    let target = root.join(safe_relative_path(&entry_path)?);
+    Command::new("open")
+        .args(["-R", target.to_string_lossy().as_ref()])
+        .status()
+        .map_err(|error| format!("Could not reveal item in Finder: {error}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn git_overview(path: String, note_path: Option<String>) -> Result<GitOverview, String> {
+    let root = library_root(&path)?;
+    let status = git_output(&root, &["status", "--porcelain"])?;
+    let changes = status
+        .lines()
+        .filter_map(|line| {
+            (line.len() >= 4).then(|| GitChange {
+                status: line[..2].trim().to_owned(),
+                path: line[3..].to_owned(),
+            })
+        })
+        .collect();
+    let log =
+        git_output(&root, &["log", "-12", "--pretty=format:%h%x1f%s%x1f%aI"]).unwrap_or_default();
+    let commits = log
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split('\x1f');
+            Some(GitCommit {
+                id: parts.next()?.to_owned(),
+                summary: parts.next()?.to_owned(),
+                authored_at: parts.next()?.to_owned(),
+            })
+        })
+        .collect();
+    let diff = if let Some(note_path) = note_path {
+        let relative = safe_relative_path(&note_path)?;
+        git_output(&root, &["diff", "--", relative.to_string_lossy().as_ref()])?
+    } else {
+        String::new()
+    };
+    Ok(GitOverview {
+        changes,
+        commits,
+        diff,
+    })
+}
+
+#[tauri::command]
+fn mcp_connection_config(path: String) -> Result<McpConnectionConfig, String> {
+    let root = library_root(&path)?;
+    let command = std::env::current_exe()
+        .map_err(|error| format!("Could not locate the Selarite executable: {error}"))?
+        .to_string_lossy()
+        .into_owned();
+    Ok(McpConnectionConfig {
+        command,
+        args: vec![
+            "mcp".to_owned(),
+            "--library".to_owned(),
+            root.to_string_lossy().into_owned(),
+        ],
+        library_path: root.to_string_lossy().into_owned(),
+        access: "read-only".to_owned(),
+    })
+}
+
+#[tauri::command]
+fn llm_settings(app: AppHandle) -> Result<LlmSettingsView, String> {
+    Ok(llm_settings_view(load_llm_settings(&app)?))
+}
+
+#[tauri::command]
+fn save_llm_settings_command(
+    app: AppHandle,
+    settings: LlmSettingsInput,
+) -> Result<LlmSettingsView, String> {
+    Ok(llm_settings_view(save_llm_settings(&app, settings)?))
+}
+
+#[tauri::command]
+async fn test_llm_connection(
+    app: AppHandle,
+    settings: LlmSettingsInput,
+) -> Result<LlmConnection, String> {
+    let base_url = settings.base_url.trim().trim_end_matches('/').to_owned();
+    if base_url.is_empty() {
+        return Err("Enter an API base URL.".to_owned());
+    }
+    let api_key = settings
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .map(Ok)
+        .unwrap_or_else(|| {
+            load_llm_settings(&app).and_then(|saved| llm_api_key(&saved).map(str::to_owned))
+        })?;
+    let provisional = LlmSettings {
+        provider: if settings.provider == "compatible" {
+            "compatible"
+        } else {
+            "openai"
+        }
+        .to_owned(),
+        base_url,
+        model: settings.model.trim().to_owned(),
+        configured: true,
+        api_key: api_key.clone(),
+    };
+    let models = provider_models_with_key(&provisional, &api_key).await?;
+    let saved = save_llm_settings(&app, settings)?;
+    Ok(LlmConnection {
+        settings: llm_settings_view(saved),
+        models,
+    })
+}
+
+#[tauri::command]
+async fn llm_models(app: AppHandle) -> Result<Vec<String>, String> {
+    provider_models(&load_llm_settings(&app)?).await
+}
+
+#[tauri::command]
+fn note_chat(path: String, note_path: String) -> Result<NoteChat, String> {
+    let root = library_root(&path)?;
+    load_note_chat(&root, &note_path)
+}
+
+#[tauri::command]
+fn clear_note_chat(path: String, note_path: String) -> Result<NoteChat, String> {
+    let root = library_root(&path)?;
+    let file = note_chat_path(&root, &note_path)?;
+    if file.exists() {
+        fs::remove_file(file)
+            .map_err(|error| format!("Could not clear the conversation: {error}"))?;
+    }
+    Ok(NoteChat::default())
+}
+
+#[tauri::command]
+async fn count_note_context(
+    app: AppHandle,
+    path: String,
+    note_path: String,
+    note_content: String,
+    model: String,
+) -> Result<NoteChat, String> {
+    let root = library_root(&path)?;
+    let mut settings = load_llm_settings(&app)?;
+    if !settings.configured {
+        return Err("Add an API key in Settings before counting context tokens.".to_owned());
+    }
+    settings.model = model.trim().to_owned();
+    let mut chat = load_note_chat(&root, &note_path)?;
+    chat.context_tokens = Some(
+        count_input_tokens(&settings, conversation_messages(&note_content, &chat, None)).await?,
+    );
+    save_note_chat(&root, &note_path, &chat)?;
+    Ok(chat)
+}
+
+#[tauri::command]
+async fn chat_with_note(
+    app: AppHandle,
+    request: ChatRequest,
+    on_event: Channel<ChatStreamEvent>,
+) -> Result<NoteChat, String> {
+    let root = library_root(&request.path)?;
+    let prompt = request.prompt.trim();
+    if prompt.is_empty() {
+        return Err("Write a message first.".to_owned());
+    }
+    let settings = load_llm_settings(&app)?;
+    if !settings.configured {
+        return Err("Add an API key in Settings before using chat.".to_owned());
+    }
+    let mut settings = settings;
+    settings.model = request.model.trim().to_owned();
+    let mut chat = load_note_chat(&root, &request.note_path)?;
+    let answer = generate_chat_response(
+        &settings,
+        conversation_messages(&request.note_content, &chat, Some(prompt)),
+        request.web_search,
+        Some(&on_event),
+    )
+    .await?;
+    chat.messages.push(ChatMessage {
+        role: "user".to_owned(),
+        content: prompt.to_owned(),
+        created_at: now()?,
+    });
+    chat.messages.push(ChatMessage {
+        role: "assistant".to_owned(),
+        content: answer.content,
+        created_at: now()?,
+    });
+    chat.context_tokens = answer.total_tokens;
+    save_note_chat(&root, &request.note_path, &chat)?;
+    Ok(chat)
+}
+
+#[tauri::command]
+async fn summarize_note_chat(
+    app: AppHandle,
+    path: String,
+    note_path: String,
+    note_content: String,
+    model: String,
+) -> Result<NoteChat, String> {
+    let root = library_root(&path)?;
+    let mut settings = load_llm_settings(&app)?;
+    if !settings.configured {
+        return Err("Add an API key in Settings before using chat.".to_owned());
+    }
+    settings.model = model.trim().to_owned();
+    let mut chat = load_note_chat(&root, &note_path)?;
+    if chat.messages.len() < 2 {
+        return Err("There is not enough conversation to summarize yet.".to_owned());
+    }
+    let messages = serde_json::json!([
+        { "role": "system", "content": "Summarize this conversation for a future assistant. Preserve the user’s questions, conclusions, unresolved points, and important technical details. Be concise." },
+        { "role": "user", "content": conversation_messages(&note_content, &NoteChat { messages: chat.messages.clone(), summary: None, context_tokens: None }, None).to_string() }
+    ]);
+    let summary = generate_chat_response(&settings, messages, false, None).await?;
+    chat.summary = Some(ChatSummary {
+        content: summary.content,
+        covered_messages: chat.messages.len(),
+        created_at: now()?,
+    });
+    chat.context_tokens = None;
+    save_note_chat(&root, &note_path, &chat)?;
+    Ok(chat)
+}
+
+pub mod mcp {
+    use super::*;
+    use rmcp::{handler::server::wrapper::Parameters, schemars, tool, tool_router};
+
+    #[derive(Debug, Deserialize, schemars::JsonSchema)]
+    pub struct SearchNotesParams {
+        /// Words to find in note titles, note text, briefs, and tags.
+        #[serde(default)]
+        pub query: String,
+        /// Tags that every returned note must contain.
+        #[serde(default)]
+        pub tags: Vec<String>,
+        /// Maximum number of results, from 1 to 50.
+        #[serde(default)]
+        pub limit: Option<usize>,
+    }
+
+    #[derive(Debug, Deserialize, schemars::JsonSchema)]
+    pub struct NotePathParams {
+        /// Library-relative path of the Markdown note, for example "Physics/Nuclear fusion.md".
+        pub note_path: String,
+    }
+
+    #[derive(Clone)]
+    pub struct SelariteMcp {
+        library_root: PathBuf,
+    }
+
+    impl SelariteMcp {
+        pub fn new(library_root: PathBuf) -> Self {
+            Self { library_root }
+        }
+
+        fn summaries(&self) -> Result<Vec<NoteSummary>, String> {
+            indexed_summaries(&self.library_root)
+        }
+
+        fn note_json(&self, note_path: &str) -> Result<serde_json::Value, String> {
+            let note = read_note_from_library(&self.library_root, note_path)?;
+            Ok(serde_json::json!({
+                "path": note.path,
+                "content": note.content,
+                "metadata": {
+                    "id": note.metadata.id,
+                    "title": note.metadata.title,
+                    "tags": note.metadata.tags,
+                    "sources": note.metadata.sources,
+                    "subtopics": note.metadata.subtopics,
+                    "created": note.metadata.created,
+                    "updated": note.metadata.updated,
+                }
+            }))
+        }
+
+        fn tool_result<T: Serialize>(result: Result<T, String>) -> String {
+            match result {
+                Ok(value) => serde_json::to_string_pretty(&value).unwrap_or_else(|error| {
+                    serde_json::json!({ "error": error.to_string() }).to_string()
+                }),
+                Err(error) => serde_json::json!({ "error": error }).to_string(),
+            }
+        }
+    }
+
+    #[tool_router(server_handler)]
+    impl SelariteMcp {
+        #[tool(
+            description = "Search the selected Selarite library by title, full note text, brief, and tags. This server is read-only."
+        )]
+        fn search_notes(&self, Parameters(params): Parameters<SearchNotesParams>) -> String {
+            Self::tool_result((|| {
+                let query = params.query.trim().to_lowercase();
+                let required_tags = params
+                    .tags
+                    .iter()
+                    .map(|tag| tag.to_lowercase())
+                    .collect::<Vec<_>>();
+                let limit = params.limit.unwrap_or(20).clamp(1, 50);
+                let results = self
+                    .summaries()?
+                    .into_iter()
+                    .filter(|summary| {
+                        let note = read_note_from_library(&self.library_root, &summary.path).ok();
+                        let matches_query = query.is_empty()
+                            || [
+                                summary.title.as_str(),
+                                summary.brief.as_str(),
+                                note.as_ref()
+                                    .map(|value| value.content.as_str())
+                                    .unwrap_or(""),
+                            ]
+                            .iter()
+                            .any(|value| value.to_lowercase().contains(&query))
+                            || summary
+                                .tags
+                                .iter()
+                                .any(|tag| tag.to_lowercase().contains(&query));
+                        let matches_tags = required_tags.iter().all(|tag| {
+                            summary
+                                .tags
+                                .iter()
+                                .any(|note_tag| note_tag.eq_ignore_ascii_case(tag))
+                        });
+                        matches_query && matches_tags
+                    })
+                    .take(limit)
+                    .collect::<Vec<_>>();
+                Ok(results)
+            })())
+        }
+
+        #[tool(
+            description = "Read one Selarite Markdown note with its content, tags, sources, dates, and subtopic links. This server is read-only."
+        )]
+        fn read_note(
+            &self,
+            Parameters(NotePathParams { note_path }): Parameters<NotePathParams>,
+        ) -> String {
+            Self::tool_result(self.note_json(&note_path))
+        }
+
+        #[tool(
+            description = "List every note in the selected Selarite library with its title, path, tags, brief, and subtopic links. This server is read-only."
+        )]
+        fn list_notes(&self) -> String {
+            Self::tool_result(self.summaries())
+        }
+
+        #[tool(
+            description = "List the eight most recently modified notes in the selected Selarite library. This server is read-only."
+        )]
+        fn get_recent_notes(&self) -> String {
+            Self::tool_result((|| {
+                let mut notes = Vec::new();
+                collect_recent_notes(&self.library_root, &mut notes)?;
+                notes.sort_by(|left, right| right.1.cmp(&left.1));
+                Ok(notes
+                    .into_iter()
+                    .take(8)
+                    .map(|(path, _)| RecentNote {
+                        name: path
+                            .file_stem()
+                            .and_then(|value| value.to_str())
+                            .unwrap_or("Untitled")
+                            .to_owned(),
+                        path: path
+                            .strip_prefix(&self.library_root)
+                            .unwrap_or(&path)
+                            .to_string_lossy()
+                            .into_owned(),
+                    })
+                    .collect::<Vec<_>>())
+            })())
+        }
+
+        #[tool(
+            description = "Return direct subtopics, parent notes, and tag-related notes for one note. This server is read-only."
+        )]
+        fn get_related_notes(
+            &self,
+            Parameters(NotePathParams { note_path }): Parameters<NotePathParams>,
+        ) -> String {
+            Self::tool_result((|| {
+                let note = read_note_from_library(&self.library_root, &note_path)?;
+                let summaries = self.summaries()?;
+                let subtopics = summaries
+                    .iter()
+                    .filter(|summary| note.metadata.subtopics.contains(&summary.id))
+                    .collect::<Vec<_>>();
+                let parents = summaries
+                    .iter()
+                    .filter(|summary| summary.subtopics.contains(&note.metadata.id))
+                    .collect::<Vec<_>>();
+                let related_by_tags = summaries
+                    .iter()
+                    .filter(|summary| {
+                        summary.id != note.metadata.id
+                            && !summary.tags.is_empty()
+                            && summary
+                                .tags
+                                .iter()
+                                .any(|tag| note.metadata.tags.contains(tag))
+                    })
+                    .collect::<Vec<_>>();
+                Ok(serde_json::json!({
+                    "notePath": note.path,
+                    "subtopics": subtopics,
+                    "parents": parents,
+                    "relatedByTags": related_by_tags,
+                }))
+            })())
+        }
+    }
+}
+
+pub fn run_mcp_server(library_path: &str) -> Result<(), String> {
+    use rmcp::{transport::stdio, ServiceExt};
+
+    let root = library_root(library_path)?;
+    let runtime = tokio::runtime::Runtime::new()
+        .map_err(|error| format!("Could not start the MCP runtime: {error}"))?;
+    runtime.block_on(async move {
+        let server = mcp::SelariteMcp::new(root)
+            .serve(stdio())
+            .await
+            .map_err(|error| format!("Could not start the MCP server: {error}"))?;
+        server
+            .waiting()
+            .await
+            .map_err(|error| format!("The MCP server stopped unexpectedly: {error}"))?;
+        Ok(())
+    })
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .invoke_handler(tauri::generate_handler![
+            startup_state,
+            inspect_library,
+            open_library,
+            create_library,
+            clone_library,
+            library_tree,
+            recent_notes,
+            note_summaries,
+            library_templates,
+            library_tags,
+            create_library_tag,
+            create_note,
+            read_note,
+            write_note,
+            rename_note,
+            rename_folder,
+            delete_note,
+            delete_folder,
+            create_folder,
+            reveal_in_finder,
+            git_overview,
+            mcp_connection_config,
+            llm_settings,
+            save_llm_settings_command,
+            test_llm_connection,
+            llm_models,
+            note_chat,
+            clear_note_chat,
+            count_note_context,
+            chat_with_note,
+            summarize_note_chat
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Selarite");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temporary_library_path() -> PathBuf {
+        std::env::temp_dir().join(format!("selarite-library-test-{}", Uuid::new_v4()))
+    }
+
+    #[test]
+    fn reads_chat_history_saved_before_context_tokens_were_added() {
+        let chat: NoteChat = serde_json::from_str(r#"{"messages":[],"summary":null}"#)
+            .expect("read legacy note chat");
+        assert_eq!(chat.context_tokens, None);
+    }
+
+    #[test]
+    fn builds_token_count_payload_from_the_same_openai_context() {
+        let body = openai_response_body(
+            "gpt-test",
+            serde_json::json!([
+                { "role": "system", "content": "Note context" },
+                { "role": "user", "content": "Question" }
+            ]),
+            false,
+        );
+        assert_eq!(body["model"], "gpt-test");
+        assert_eq!(body["input"][0]["role"], "system");
+        assert_eq!(body["input"][0]["content"], "Note context");
+        assert_eq!(body["input"][1]["content"], "Question");
+    }
+
+    #[test]
+    fn keeps_system_context_as_input_when_chat_history_is_empty() {
+        let body = openai_response_body(
+            "gpt-test",
+            serde_json::json!([{ "role": "system", "content": "Note context" }]),
+            false,
+        );
+        assert_eq!(body["input"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn enables_web_search_only_when_requested() {
+        let body = openai_response_body(
+            "gpt-test",
+            serde_json::json!([{ "role": "user", "content": "Current news" }]),
+            true,
+        );
+        assert_eq!(body["tools"][0]["type"], "web_search");
+    }
+
+    #[test]
+    fn recognizes_a_library_with_marker_and_git_directory() {
+        let path = temporary_library_path();
+        fs::create_dir_all(path.join(".git")).expect("create Git directory");
+        fs::write(
+            path.join(MARKER_FILE),
+            r#"{
+              "formatVersion": 1,
+              "libraryId": "test-library",
+              "displayName": "Test library",
+              "createdAt": "2026-11-28T00:00:00Z"
+            }"#,
+        )
+        .expect("write marker");
+
+        let inspection = inspect_library_path(&path).expect("inspect library");
+
+        assert_eq!(inspection.kind, "valid");
+        assert_eq!(
+            inspection.library.expect("library summary").display_name,
+            "Test library"
+        );
+        fs::remove_dir_all(path).expect("remove test directory");
+    }
+
+    #[test]
+    fn rejects_a_regular_folder_without_a_marker() {
+        let path = temporary_library_path();
+        fs::create_dir_all(&path).expect("create folder");
+
+        let inspection = inspect_library_path(&path).expect("inspect folder");
+
+        assert_eq!(inspection.kind, "notLibrary");
+        assert!(inspection.library.is_none());
+        fs::remove_dir_all(path).expect("remove test directory");
+    }
+
+    #[test]
+    fn creates_starter_templates_inside_the_library() {
+        let path = temporary_library_path();
+        fs::create_dir_all(&path).expect("create library folder");
+
+        ensure_default_templates(&path).expect("create starter templates");
+
+        assert!(templates_path(&path).join("Blank note.md").is_file());
+        assert!(templates_path(&path).join("Study topic.md").is_file());
+        assert!(templates_path(&path).join("News.md").is_file());
+        assert!(templates_path(&path).join("Repository.md").is_file());
+        assert!(templates_path(&path).join("Runbook.md").is_file());
+        fs::remove_dir_all(path).expect("remove test directory");
+    }
+
+    #[test]
+    fn rebuilds_a_guid_index_and_migrates_path_subtopics() {
+        let path = temporary_library_path();
+        fs::create_dir_all(&path).expect("create library folder");
+        fs::write(path.join("Child.md"), "# Child\n").expect("write child");
+        fs::write(path.join("Parent.md"), "---\ntitle: \"Parent\"\nsubtopics: [\"Child.md\"]\n---\n\n# Parent\n\n[Child](Child.md)\n").expect("write parent");
+
+        rebuild_library_index(&path).expect("rebuild index");
+
+        let parent = read_note_from_library(&path, "Parent.md").expect("read parent");
+        let child = read_note_from_library(&path, "Child.md").expect("read child");
+        let index = load_library_index(&path).expect("read index");
+        assert!(!parent.metadata.id.is_empty());
+        assert_eq!(parent.metadata.subtopics, vec![child.metadata.id.clone()]);
+        assert!(parent
+            .content
+            .contains(&format!("selarite://note/{}", child.metadata.id)));
+        assert_eq!(index.notes.len(), 2);
+
+        fs::remove_file(index_path(&path)).expect("remove index");
+        ensure_library_index(&path).expect("rebuild missing index");
+        assert_eq!(
+            load_library_index(&path)
+                .expect("read rebuilt index")
+                .notes
+                .len(),
+            2
+        );
+        assert!(fs::read_to_string(path.join(".gitignore"))
+            .expect("read gitignore")
+            .contains(INDEX_IGNORE_RULE));
+        fs::remove_dir_all(path).expect("remove test directory");
+    }
+
+    #[test]
+    fn updates_only_index_paths_when_a_folder_is_renamed() {
+        let path = temporary_library_path();
+        let source_folder = path.join("Physics");
+        fs::create_dir_all(&source_folder).expect("create folder");
+        fs::write(source_folder.join("Proton.md"), "# Proton\n").expect("write note");
+        rebuild_library_index(&path).expect("rebuild index");
+
+        fs::rename(&source_folder, path.join("Fundamentals")).expect("rename folder");
+        rename_indexed_folder(&path, "Physics", "Fundamentals").expect("update index");
+
+        let index = load_library_index(&path).expect("read index");
+        assert_eq!(index.notes[0].path, "Fundamentals/Proton.md");
+        fs::remove_dir_all(path).expect("remove test directory");
+    }
+
+    #[test]
+    fn separates_metadata_from_the_editor_content() {
+        let source = "---\ntitle: \"Nuclear fusion\"\ntags: [\"physics\"]\ndescription: \"A process\"\nsources: []\ncreated: 2026-11-28T00:00:00Z\nupdated: 2026-11-28T00:00:00Z\n---\n\n## In brief\n";
+
+        let note = parse_note(source, "fallback");
+
+        assert_eq!(note.metadata.title, "Nuclear fusion");
+        assert_eq!(note.metadata.tags, vec!["physics"]);
+        assert_eq!(note.content, "\n## In brief");
+    }
+
+    #[test]
+    fn removes_legacy_sources_from_editor_content() {
+        let body = "# Note\n\n## Explanation\nText\n\n## Sources\n- Old link\n";
+        assert_eq!(
+            strip_legacy_sources_section(body),
+            "# Note\n\n## Explanation\nText"
+        );
+    }
+
+    #[test]
+    fn skips_html_tags_when_extracting_a_brief() {
+        assert_eq!(
+            note_brief("## In brief\n<br>\nA short explanation."),
+            "A short explanation."
+        );
+    }
+
+    #[test]
+    fn detects_a_cycle_between_subtopics() {
+        let edges = HashMap::from([
+            ("fusion.md".to_owned(), vec!["proton.md".to_owned()]),
+            ("proton.md".to_owned(), vec!["fusion.md".to_owned()]),
+        ]);
+        assert!(reaches_note(
+            &edges,
+            "proton.md",
+            "fusion.md",
+            &mut HashSet::new()
+        ));
+    }
+
+    #[test]
+    fn excludes_non_chat_models_from_the_llm_picker() {
+        assert!(supports_chat_completions("gpt-4.1-mini"));
+        assert!(supports_chat_completions("qwen2.5-72b-instruct"));
+        assert!(!supports_chat_completions("text-embedding-3-large"));
+        assert!(!supports_chat_completions("gpt-3.5-turbo-instruct"));
+        assert!(!supports_chat_completions("text-davinci-003"));
+        assert!(!supports_chat_completions("gpt-4o-mini-tts"));
+        assert!(!supports_chat_completions("whisper-1"));
+        assert!(!supports_chat_completions("dall-e-3"));
+        assert!(!supports_chat_completions("omni-moderation-latest"));
+        assert!(!supports_chat_completions("gpt-4o-realtime-preview"));
+        assert!(!supports_chat_completions("web-search-preview"));
+        assert!(!supports_chat_completions("health-care-preview"));
+    }
+
+    #[test]
+    fn keeps_only_current_openai_models_in_product_order() {
+        assert_eq!(current_openai_model_priority("gpt-6.2-sol"), Some(0));
+        assert_eq!(current_openai_model_priority("gpt-5.6-luna"), Some(9));
+        assert_eq!(
+            current_openai_model_priority("gpt-6.2-sol-2026-09-01"),
+            None
+        );
+        assert_eq!(current_openai_model_priority("gpt-audio-1.5"), None);
+        assert_eq!(current_openai_model_priority("gpt-5.4-pro"), None);
+    }
+}

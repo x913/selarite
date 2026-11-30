@@ -1,0 +1,36 @@
+{
+  "name": "selarite",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@astryxdesign/core": "^0.1.0",
+    "@astryxdesign/theme-neutral": "^0.1.0",
+    "@milkdown/crepe": "^7.17.1",
+    "@tauri-apps/api": "^2.0.0",
+    "@tauri-apps/plugin-dialog": "^2.0.0",
+    "@tauri-apps/plugin-fs": "^2.0.0",
+    "dompurify": "^3.3.3",
+    "lucide-react": "^0.468.0",
+    "marked": "^16.4.2",
+    "mermaid": "^11.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "remark-directive": "^4.0.0"
+  },
+  "devDependencies": {
+    "@astryxdesign/cli": "^0.1.0",
+    "@tauri-apps/cli": "^2.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "~5.7.2",
+    "vite": "^6.0.0"
+  }
+}

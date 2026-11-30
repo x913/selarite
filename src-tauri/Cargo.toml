@@ -1,0 +1,26 @@
+[package]
+name = "selarite"
+version = "0.1.0"
+description = "Local knowledge base for handwritten notes"
+authors = ["Dmitrii"]
+edition = "2021"
+
+[lib]
+name = "selarite_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+rmcp = { version = "3", default-features = false, features = ["macros", "server", "transport-io"] }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+time = { version = "0.3", features = ["formatting"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std"] }
+uuid = { version = "1", features = ["v4"] }
