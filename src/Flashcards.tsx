@@ -96,7 +96,7 @@ export function FlashcardsPanel({ libraryPath, notePath, onStudy, onError }: { l
       {collection.cards.length ? <div className="flashcard-list">{collection.cards.map(card => <article className="flashcard-row" key={card.id}>
         <button className="flashcard-preview" onClick={() => edit(card)}><strong>{card.question}</strong><span>{card.answer}</span></button>
         <div className="flashcard-row-menu"><button aria-label={`Actions for ${card.question}`} onClick={() => setMenuCardId(current => current === card.id ? null : card.id)}><MoreHorizontal size={17} /></button>{menuCardId === card.id && <div><button onClick={() => edit(card)}>Edit</button><button onClick={() => { setMenuCardId(null); setDeleteTarget({ card, revision: collection.revision }); }}>Delete</button></div>}</div>
-      </article>)}</div> : <div className="empty-state"><Brain size={26} /><strong>No flashcards yet</strong><Button label="Add flashcard" variant="secondary" size="sm" onClick={() => setDraft({ card: null, question: '', answer: '', revision: collection.revision })} /></div>}
+      </article>)}</div> : <div className="empty-state"><Brain size={26} /><strong>No flashcards yet</strong></div>}
     </div>
     {draft && <CardEditor draft={draft} working={working} onCancel={() => setDraft(null)} onSave={(question, answer) => void save(question, answer)} />}
     {deleteTarget && <DeleteCardDialog target={deleteTarget} working={working} onCancel={() => setDeleteTarget(null)} onDelete={() => void remove()} />}
