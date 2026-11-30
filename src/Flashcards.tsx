@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button } from '@astryxdesign/core/Button';
-import { Brain, MoreHorizontal, Plus, Trash2, X } from 'lucide-react';
+import { Brain, Check, MoreHorizontal, Play, Plus, Trash2, X } from 'lucide-react';
 import {
   createFlashcard,
   deleteFlashcard,
@@ -30,7 +30,7 @@ function CardEditor({ draft, working, onCancel, onSave }: { draft: CardDraft; wo
       <label><span>Question</span><textarea autoFocus value={question} onChange={event => setQuestion(event.target.value)} /></label>
       <label><span>Answer</span><textarea value={answer} onChange={event => setAnswer(event.target.value)} /></label>
     </div>
-    <footer><Button label="Cancel" variant="secondary" size="sm" onClick={onCancel} /><Button label="Save" variant="primary" size="sm" type="submit" isDisabled={working || !question.trim() || !answer.trim()} /></footer>
+    <footer><Button label="Cancel editing" tooltip="Cancel" variant="secondary" size="sm" isIconOnly icon={<X size={17} />} onClick={onCancel} /><Button label="Save flashcard" tooltip="Save" variant="primary" size="sm" type="submit" isIconOnly icon={<Check size={17} />} isDisabled={working || !question.trim() || !answer.trim()} /></footer>
   </form></div>;
 }
 
@@ -38,7 +38,7 @@ function DeleteCardDialog({ target, working, onCancel, onDelete }: { target: Del
   return <div className="flashcard-backdrop" role="presentation"><section className="flashcard-delete" role="dialog" aria-label="Delete flashcard">
     <header><strong>Delete flashcard</strong><Button label="Close" variant="ghost" size="sm" isIconOnly icon={<X size={17} />} onClick={onCancel} /></header>
     <p>Delete “{target.card.question}”?</p>
-    <footer><Button label="Cancel" variant="secondary" size="sm" onClick={onCancel} /><Button label="Delete" variant="primary" size="sm" onClick={onDelete} isDisabled={working} /></footer>
+    <footer><Button label="Cancel deletion" tooltip="Cancel" variant="secondary" size="sm" isIconOnly icon={<X size={17} />} onClick={onCancel} /><Button label="Delete flashcard" tooltip="Delete" variant="primary" size="sm" isIconOnly icon={<Trash2 size={17} />} onClick={onDelete} isDisabled={working} /></footer>
   </section></div>;
 }
 
@@ -92,7 +92,7 @@ export function FlashcardsPanel({ libraryPath, notePath, onStudy, onError }: { l
   const edit = (card: Flashcard) => { setMenuCardId(null); setDraft({ card, question: card.question, answer: card.answer, revision: collection.revision }); };
   return <>
     <div className="flashcards-panel">
-      <header className="flashcards-heading"><div><strong>{collection.cards.length} {collection.cards.length === 1 ? 'card' : 'cards'}</strong><span>{dueCount ? `${dueCount} due` : 'Nothing due'}</span></div><span><Button label="Add flashcard" variant="ghost" size="sm" isIconOnly icon={<Plus size={17} />} onClick={() => setDraft({ card: null, question: '', answer: '', revision: collection.revision })} /><Button label="Study due flashcards" variant="primary" size="sm" onClick={onStudy} isDisabled={!dueCount} /></span></header>
+      <header className="flashcards-heading"><div><strong>{collection.cards.length} {collection.cards.length === 1 ? 'card' : 'cards'}</strong>{dueCount > 0 && <span>{dueCount} due</span>}</div><span><Button label="Add flashcard" tooltip="Add flashcard" variant="ghost" size="sm" isIconOnly icon={<Plus size={17} />} onClick={() => setDraft({ card: null, question: '', answer: '', revision: collection.revision })} /><Button label="Start review" tooltip="Start review" variant="primary" size="sm" isIconOnly icon={<Play size={17} />} onClick={onStudy} isDisabled={!dueCount} /></span></header>
       {collection.cards.length ? <div className="flashcard-list">{collection.cards.map(card => <article className="flashcard-row" key={card.id}>
         <button className="flashcard-preview" onClick={() => edit(card)}><strong>{card.question}</strong><span>{card.answer}</span></button>
         <div className="flashcard-row-menu"><button aria-label={`Actions for ${card.question}`} onClick={() => setMenuCardId(current => current === card.id ? null : card.id)}><MoreHorizontal size={17} /></button>{menuCardId === card.id && <div><button onClick={() => edit(card)}>Edit</button><button onClick={() => { setMenuCardId(null); setDeleteTarget({ card, revision: collection.revision }); }}>Delete</button></div>}</div>
