@@ -175,16 +175,21 @@ button { font: inherit; }
 .read-only-detail strong { color: #59635e; font-size: 12px; font-weight: 540; }
 .flashcards-panel { display: flex; min-height: 0; flex-direction: column; gap: 12px; }
 .flashcards-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.flashcards-heading > div { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
-.flashcards-heading > div strong { color: #36413b; font-size: 13px; font-weight: 650; }
-.flashcards-heading > div span { color: #87908c; font-size: 11px; }
-.flashcards-heading > span { display: flex; flex: none; align-items: center; gap: 5px; }
+.flashcards-heading > span { display: flex; flex: none; align-items: center; gap: 5px; margin-left: auto; }
+.flashcard-groups { display: flex; flex-direction: column; gap: 12px; }
+.flashcard-group { display: flex; flex-direction: column; gap: 7px; }
+.flashcard-group-heading { display: flex; width: 100%; align-items: center; border: 0; padding: 2px 1px; background: transparent; color: #53605a; font-size: 12px; font-weight: 650; text-align: left; }
+.flashcard-group-heading > span:first-child { display: flex; align-items: center; gap: 5px; }
+.flashcard-group-heading svg { transition: transform .15s ease; }
+.flashcard-group-heading svg.collapsed { transform: rotate(-90deg); }
+.flashcard-group-count { display: grid; min-width: 20px; height: 20px; place-items: center; border-radius: 10px; padding: 0 6px; background: #e8eeea; color: #59645e; font-size: 11px; font-weight: 650; }
 .flashcard-list { display: flex; flex-direction: column; gap: 8px; }
 .flashcard-row { position: relative; display: flex; align-items: stretch; border: 1px solid #e0e6e2; border-radius: 8px; background: #fff; }
 .flashcard-row:hover { border-color: #becdc3; }
 .flashcard-preview { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 5px; border: 0; border-radius: 8px; padding: 10px 36px 10px 11px; background: transparent; color: #35413b; text-align: left; }
 .flashcard-preview strong { overflow: hidden; font-size: 13px; font-weight: 640; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
 .flashcard-preview span { display: -webkit-box; overflow: hidden; color: #78827d; font-size: 12px; line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.flashcard-preview small { color: #8a948f; font-size: 10px; font-weight: 550; line-height: 1.2; }
 .flashcard-row-menu { position: absolute; top: 6px; right: 5px; }
 .flashcard-row-menu > button { display: grid; width: 27px; height: 27px; place-items: center; border: 0; border-radius: 5px; background: transparent; color: #77817c; }
 .flashcard-row-menu > button:hover { background: #eef3ef; }

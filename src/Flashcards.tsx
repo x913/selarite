@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button } from '@astryxdesign/core/Button';
-import { Brain, Check, MoreHorizontal, Play, Plus, Trash2, X } from 'lucide-react';
+import { Brain, Check, ChevronDown, MoreHorizontal, Play, Plus, Trash2, X } from 'lucide-react';
 import {
   createFlashcard,
   deleteFlashcard,
@@ -18,8 +18,49 @@ export type ReviewScope = { kind: 'note' | 'folder'; path: string; label: string
 
 type CardDraft = { card: Flashcard | null; question: string; answer: string; revision: number };
 type DeleteTarget = { card: Flashcard; revision: number };
+type FlashcardGroupKey = 'due' | 'today' | 'tomorrow' | 'later';
+type FlashcardGroup = { key: FlashcardGroupKey; label: string; cards: Flashcard[] };
 
-const isDue = (card: Flashcard) => !card.dueAt || Number.isNaN(Date.parse(card.dueAt)) || Date.parse(card.dueAt) <= Date.now();
+const isDue = (card: Flashcard, now: number) => !card.dueAt || Number.isNaN(Date.parse(card.dueAt)) || Date.parse(card.dueAt) <= now;
+
+function dayBoundary(timestamp: number, offset: number) {
+  const date = new Date(timestamp);
+  date.setHours(0, 0, 0, 0);
+  date.setDate(date.getDate() + offset);
+  return date.getTime();
+}
+
+function groupFlashcards(cards: Flashcard[], now: number): FlashcardGroup[] {
+  const tomorrow = dayBoundary(now, 1);
+  const later = dayBoundary(now, 2);
+  const groups: FlashcardGroup[] = [
+    { key: 'due', label: 'Due now', cards: [] },
+    { key: 'today', label: 'Later today', cards: [] },
+    { key: 'tomorrow', label: 'Tomorrow', cards: [] },
+    { key: 'later', label: 'Later', cards: [] },
+  ];
+  for (const card of cards) {
+    const dueAt = card.dueAt ? Date.parse(card.dueAt) : Number.NaN;
+    const group = Number.isNaN(dueAt) || dueAt <= now ? groups[0] : dueAt < tomorrow ? groups[1] : dueAt < later ? groups[2] : groups[3];
+    group.cards.push(card);
+  }
+  for (const group of groups) {
+    group.cards.sort((left, right) => (left.dueAt ? Date.parse(left.dueAt) : 0) - (right.dueAt ? Date.parse(right.dueAt) : 0));
+  }
+  return groups.filter(group => group.cards.length > 0);
+}
+
+function formatDueTime(card: Flashcard, now: number) {
+  if (!card.dueAt) return 'New';
+  const dueAt = Date.parse(card.dueAt);
+  if (Number.isNaN(dueAt) || dueAt <= now) return 'Due now';
+  const minutes = Math.max(1, Math.ceil((dueAt - now) / 60_000));
+  if (minutes < 60) return `in ${minutes} min`;
+  if (dueAt < dayBoundary(now, 1)) return `in ${Math.ceil(minutes / 60)} hr`;
+  const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(dueAt);
+  if (dueAt < dayBoundary(now, 2)) return `Tomorrow, ${time}`;
+  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(dueAt);
+}
 
 function CardEditor({ draft, working, onCancel, onSave }: { draft: CardDraft; working: boolean; onCancel: () => void; onSave: (question: string, answer: string) => void }) {
   const [question, setQuestion] = useState(draft.question);
@@ -47,6 +88,8 @@ export function FlashcardsPanel({ libraryPath, notePath, onStudy, onError }: { l
   const [draft, setDraft] = useState<CardDraft | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [menuCardId, setMenuCardId] = useState<string | null>(null);
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<FlashcardGroupKey>>(() => new Set());
+  const [now, setNow] = useState(() => Date.now());
   const [working, setWorking] = useState(false);
   const load = useCallback(async () => {
     const next = await getFlashcards(libraryPath, notePath);
@@ -62,8 +105,14 @@ export function FlashcardsPanel({ libraryPath, notePath, onStudy, onError }: { l
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [load, onError]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   if (!collection) return <div className="empty-state"><strong>Loading flashcards…</strong></div>;
-  const dueCount = collection.cards.filter(isDue).length;
+  const dueCount = collection.cards.filter(card => isDue(card, now)).length;
+  const groups = groupFlashcards(collection.cards, now);
   const save = async (question: string, answer: string) => {
     if (!draft) return;
     setWorking(true);
@@ -90,13 +139,24 @@ export function FlashcardsPanel({ libraryPath, notePath, onStudy, onError }: { l
     } finally { setWorking(false); }
   };
   const edit = (card: Flashcard) => { setMenuCardId(null); setDraft({ card, question: card.question, answer: card.answer, revision: collection.revision }); };
+  const toggleGroup = (key: FlashcardGroupKey) => setCollapsedGroups(current => {
+    const next = new Set(current);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    return next;
+  });
   return <>
     <div className="flashcards-panel">
-      <header className="flashcards-heading"><div>{collection.cards.length > 0 && <><strong>{collection.cards.length} {collection.cards.length === 1 ? 'card' : 'cards'}</strong>{dueCount > 0 && <span>{dueCount} due</span>}</>}</div><span><Button label="Add flashcard" tooltip="Add flashcard" variant="primary" size="sm" isIconOnly icon={<Plus size={17} />} onClick={() => setDraft({ card: null, question: '', answer: '', revision: collection.revision })} />{collection.cards.length > 0 && <Button label="Start review" tooltip="Start review" variant="primary" size="sm" isIconOnly icon={<Play size={17} />} onClick={onStudy} isDisabled={!dueCount} />}</span></header>
-      {collection.cards.length ? <div className="flashcard-list">{collection.cards.map(card => <article className="flashcard-row" key={card.id}>
-        <button className="flashcard-preview" onClick={() => edit(card)}><strong>{card.question}</strong><span>{card.answer}</span></button>
-        <div className="flashcard-row-menu"><button aria-label={`Actions for ${card.question}`} onClick={() => setMenuCardId(current => current === card.id ? null : card.id)}><MoreHorizontal size={17} /></button>{menuCardId === card.id && <div><button onClick={() => edit(card)}>Edit</button><button onClick={() => { setMenuCardId(null); setDeleteTarget({ card, revision: collection.revision }); }}>Delete</button></div>}</div>
-      </article>)}</div> : <div className="empty-state"><Brain size={26} /><strong>No flashcards yet</strong></div>}
+      <header className="flashcards-heading"><span><Button label="Add flashcard" tooltip="Add flashcard" variant="primary" size="sm" isIconOnly icon={<Plus size={17} />} onClick={() => setDraft({ card: null, question: '', answer: '', revision: collection.revision })} />{collection.cards.length > 0 && <Button label="Start review" tooltip="Start review" variant="primary" size="sm" isIconOnly icon={<Play size={17} />} onClick={onStudy} isDisabled={!dueCount} />}</span></header>
+      {collection.cards.length ? <div className="flashcard-groups">{groups.map(group => {
+        const collapsed = collapsedGroups.has(group.key);
+        return <section className="flashcard-group" key={group.key}>
+          <button className="flashcard-group-heading" aria-expanded={!collapsed} onClick={() => toggleGroup(group.key)}><span><ChevronDown className={collapsed ? 'collapsed' : ''} size={15} />{group.label}{collapsed && <span className="flashcard-group-count">{group.cards.length}</span>}</span></button>
+          {!collapsed && <div className="flashcard-list">{group.cards.map(card => <article className="flashcard-row" key={card.id}>
+            <button className="flashcard-preview" onClick={() => edit(card)}><strong>{card.question}</strong><span>{card.answer}</span><small>{formatDueTime(card, now)}</small></button>
+            <div className="flashcard-row-menu"><button aria-label={`Actions for ${card.question}`} onClick={() => setMenuCardId(current => current === card.id ? null : card.id)}><MoreHorizontal size={17} /></button>{menuCardId === card.id && <div><button onClick={() => edit(card)}>Edit</button><button onClick={() => { setMenuCardId(null); setDeleteTarget({ card, revision: collection.revision }); }}>Delete</button></div>}</div>
+          </article>)}</div>}
+        </section>;
+      })}</div> : <div className="empty-state"><Brain size={26} /><strong>No flashcards yet</strong></div>}
     </div>
     {draft && <CardEditor draft={draft} working={working} onCancel={() => setDraft(null)} onSave={(question, answer) => void save(question, answer)} />}
     {deleteTarget && <DeleteCardDialog target={deleteTarget} working={working} onCancel={() => setDeleteTarget(null)} onDelete={() => void remove()} />}
