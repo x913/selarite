@@ -173,6 +173,54 @@ button { font: inherit; }
 .note-details input:focus, .note-details textarea:focus { border-color: #69967c; box-shadow: 0 0 0 3px rgba(62, 126, 88, .1); }
 .read-only-detail { border-top: 1px solid #e6eae7; padding-top: 11px; display: flex; flex-direction: column; gap: 3px; color: #87908c; font-size: 11px; }
 .read-only-detail strong { color: #59635e; font-size: 12px; font-weight: 540; }
+.flashcards-panel { display: flex; min-height: 0; flex-direction: column; gap: 12px; }
+.flashcards-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.flashcards-heading > div { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.flashcards-heading > div strong { color: #36413b; font-size: 13px; font-weight: 650; }
+.flashcards-heading > div span { color: #87908c; font-size: 11px; }
+.flashcards-heading > span { display: flex; flex: none; align-items: center; gap: 5px; }
+.flashcard-list { display: flex; flex-direction: column; gap: 8px; }
+.flashcard-row { position: relative; display: flex; align-items: stretch; border: 1px solid #e0e6e2; border-radius: 8px; background: #fff; }
+.flashcard-row:hover { border-color: #becdc3; }
+.flashcard-preview { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 5px; border: 0; border-radius: 8px; padding: 10px 36px 10px 11px; background: transparent; color: #35413b; text-align: left; }
+.flashcard-preview strong { overflow: hidden; font-size: 13px; font-weight: 640; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.flashcard-preview span { display: -webkit-box; overflow: hidden; color: #78827d; font-size: 12px; line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.flashcard-row-menu { position: absolute; top: 6px; right: 5px; }
+.flashcard-row-menu > button { display: grid; width: 27px; height: 27px; place-items: center; border: 0; border-radius: 5px; background: transparent; color: #77817c; }
+.flashcard-row-menu > button:hover { background: #eef3ef; }
+.flashcard-row-menu > div { position: absolute; z-index: 4; top: 29px; right: 0; width: 100px; border: 1px solid #dce3de; border-radius: 7px; padding: 4px; background: #fff; box-shadow: 0 8px 22px rgba(29, 47, 37, .14); }
+.flashcard-row-menu > div button { display: block; width: 100%; border: 0; border-radius: 4px; padding: 6px 7px; background: transparent; color: #35413b; font-size: 12px; text-align: left; }
+.flashcard-row-menu > div button:hover { background: #eef3ef; }
+.flashcard-row-menu > div button:last-child { color: #9b4035; }
+.flashcard-backdrop { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; background: rgba(31, 39, 34, .22); }
+.flashcard-editor, .flashcard-delete { width: min(560px, calc(100vw - 36px)); overflow: hidden; border: 1px solid #dce3de; border-radius: 11px; background: #fff; box-shadow: 0 20px 52px rgba(23, 41, 30, .2); }
+.flashcard-editor header, .flashcard-editor footer, .flashcard-delete header, .flashcard-delete footer, .review-dialog header, .review-dialog footer { display: flex; align-items: center; justify-content: space-between; padding: 13px 16px; background: #eff3f0; }
+.flashcard-editor header, .flashcard-delete header, .review-dialog header { border-bottom: 1px solid #dfe5e1; }
+.flashcard-editor footer, .flashcard-delete footer, .review-dialog footer { justify-content: flex-end; gap: 8px; border-top: 1px solid #dfe5e1; }
+.flashcard-editor-fields { display: flex; flex-direction: column; gap: 16px; padding: 18px 16px; }
+.flashcard-editor label { display: flex; flex-direction: column; gap: 7px; color: #53605a; font-size: 12px; font-weight: 650; }
+.flashcard-editor textarea { min-height: 105px; resize: vertical; border: 1px solid #dce3de; border-radius: 7px; padding: 9px 10px; color: #29322d; background: #fff; font: 14px/1.5 inherit; outline: none; }
+.flashcard-editor textarea:focus { border-color: #69967c; box-shadow: 0 0 0 3px rgba(62, 126, 88, .1); }
+.flashcard-delete { width: min(430px, calc(100vw - 36px)); }
+.flashcard-delete p { margin: 0; padding: 22px 16px; color: #4d5752; font-size: 13px; line-height: 1.45; }
+.review-backdrop { z-index: 95; }
+.review-dialog { display: flex; width: min(720px, calc(100vw - 36px)); min-height: min(520px, calc(100vh - 48px)); max-height: calc(100vh - 48px); flex-direction: column; overflow: hidden; border: 1px solid #dce3de; border-radius: 13px; background: #fff; box-shadow: 0 22px 60px rgba(23, 41, 30, .24); }
+.review-dialog header > div { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.review-dialog header strong { overflow: hidden; color: #35413b; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.review-dialog header span { color: #818b86; font-size: 11px; }
+.review-card { display: flex; min-height: 0; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 18px; overflow-y: auto; padding: 44px 52px; text-align: center; }
+.review-card > span { color: #84908a; font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.review-card h1 { max-width: 620px; margin: 0; color: #26302b; font-size: clamp(22px, 4vw, 32px); font-weight: 650; line-height: 1.32; }
+.review-answer { width: min(100%, 620px); border-top: 1px solid #e3e8e4; padding-top: 20px; color: #46514b; font-size: 17px; line-height: 1.6; white-space: pre-wrap; }
+.review-dialog footer { min-height: 67px; justify-content: center; }
+.review-ratings { display: grid; width: min(100%, 540px); grid-template-columns: repeat(4, 1fr); gap: 7px; }
+.review-ratings button { min-height: 36px; border: 1px solid #d3dcd6; border-radius: 7px; background: #fff; color: #45514a; font: 12px/1 inherit; }
+.review-ratings button:hover:not(:disabled) { border-color: #9eb4a6; background: #f3f7f4; }
+.review-ratings button.again { color: #a04437; }
+.review-ratings button.good, .review-ratings button.easy { color: #276044; }
+.review-status, .review-complete { display: flex; min-height: 0; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 40px; color: #77817c; font-size: 13px; text-align: center; }
+.review-complete svg { color: #6f9a80; }
+.review-complete strong { color: #35413b; font-size: 18px; }
 .mcp-status { display: flex; align-items: center; justify-content: space-between; padding: 9px 10px; border: 1px solid #c9dfd1; border-radius: 7px; background: #eff7f1; color: #52715d; font-size: 12px; }
 .mcp-status strong { color: #276044; font-weight: 650; }
 .mcp-settings .details-field strong { color: #39443e; font-size: 13px; font-weight: 620; }

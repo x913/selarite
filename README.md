@@ -2,7 +2,7 @@
 
 Selarite is a local desktop application for writing Markdown notes and studying topics. Notes live in a library on disk; an optional chat uses the current note as context.
 
-The project is in early development. The application version in the project configuration is **0.1.0**.
+The project is in early development. The application version in the project configuration is **0.2.0**.
 
 ## Current features
 
@@ -11,12 +11,13 @@ The project is in early development. The application version in the project conf
 - Organize notes using tags, sources, and links to subtopics. Open notes side by side in a split editor.
 - Chat about the current note using OpenAI or an OpenAI-compatible provider. The chat history is saved locally for each note; the OpenAI provider also offers an optional web-search control.
 - View Git changes and recent commit history in the Git panel.
-- Connect an external MCP client to the selected library for read-only access: search, list and read notes, retrieve recent notes, and find related notes.
+- Create and edit memory flashcards for a note, then review due cards for one note or an entire folder tree using Again, Hard, Good, and Easy ratings.
+- Connect an external MCP client to search and read notes and to list, create, and update flashcards.
 
 ## Current limitations
 
-- Flashcards and their review workflow are not implemented. See the [flashcards plan](docs/flashcards-plan.md).
-- The MCP server is read-only; it cannot create or edit notes or cards.
+- The MCP server cannot create or edit note text. Its write access is limited to flashcards.
+- Creating cards directly from the built-in note chat and reviewing all cards in the library are not implemented.
 - The Git panel does not create commits or push changes. Use Git outside the application for these operations.
 - The browser-only Vite preview is not a full desktop application: library access and other native operations require Tauri.
 
@@ -50,7 +51,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 A Selarite library is a folder with a `.localnotes` marker and a Git repository. Notes are stored as Markdown files in the library's folders. Note metadata is stored in the Markdown frontmatter, while the editor presents it separately.
 
-The `.selarite` directory contains library data such as templates and tags. Its `index.json` is a derived index and is excluded from Git. A note's saved chat is stored alongside it in a `.chat.json` file. Recent library and LLM settings are stored in application preferences, outside the library.
+The `.selarite` directory contains library data such as templates, tags, and flashcards. Flashcards are stored by stable note ID under `.selarite/flashcards` and are tracked by Git. Its `index.json` is a derived index and is excluded from Git. A note's saved chat is stored alongside it in a `.chat.json` file. Recent library and LLM settings are stored in application preferences, outside the library.
 
 ## MCP connection
 
@@ -60,7 +61,7 @@ Open **Settings → MCP** in Selarite to get the command and arguments for the a
 Selarite mcp --library <library-path>
 ```
 
-Use the executable path supplied by the application when configuring an MCP client. The server provides read-only access to the selected library.
+Use the executable path supplied by the application when configuring an MCP client. Note content remains read-only. The server can list, create, and update flashcards after the user asks for those changes.
 
 ## Documentation
 

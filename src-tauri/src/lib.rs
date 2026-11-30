@@ -8,7 +8,7 @@ use std::{
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tauri::{ipc::Channel, AppHandle, Manager};
-use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
 use uuid::Uuid;
 
 const MARKER_FILE: &str = ".localnotes";
@@ -20,6 +20,8 @@ const TEMPLATE_DIRECTORY: &str = "templates";
 const TAGS_FILE: &str = "tags.json";
 const INDEX_FILE: &str = "index.json";
 const INDEX_IGNORE_RULE: &str = ".selarite/index.json";
+const FLASHCARDS_DIRECTORY: &str = "flashcards";
+const FLASHCARD_FORMAT_VERSION: u32 = 1;
 const LLM_SETTINGS_FILE: &str = "llm.json";
 
 const BLANK_TEMPLATE: &str = "";
@@ -297,6 +299,40 @@ struct NoteChat {
     summary: Option<ChatSummary>,
     #[serde(default)]
     context_tokens: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Flashcard {
+    id: String,
+    note_id: String,
+    question: String,
+    answer: String,
+    created_at: String,
+    updated_at: String,
+    due_at: Option<String>,
+    interval_days: u32,
+    repetitions: u32,
+    lapses: u32,
+    last_rating: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FlashcardCollection {
+    format_version: u32,
+    note_id: String,
+    revision: u64,
+    cards: Vec<Flashcard>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DueFlashcard {
+    card: Flashcard,
+    note_path: String,
+    note_title: String,
+    collection_revision: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1434,6 +1470,287 @@ fn save_note_chat(root: &Path, note_path: &str, chat: &NoteChat) -> Result<(), S
     .map_err(|error| format!("Could not save the note conversation: {error}"))
 }
 
+fn flashcards_path(root: &Path, note_id: &str) -> Result<PathBuf, String> {
+    Uuid::parse_str(note_id).map_err(|_| "This note has an invalid identifier.".to_owned())?;
+    Ok(root
+        .join(SELARITE_DIRECTORY)
+        .join(FLASHCARDS_DIRECTORY)
+        .join(format!("{note_id}.json")))
+}
+
+fn empty_flashcard_collection(note_id: &str) -> FlashcardCollection {
+    FlashcardCollection {
+        format_version: FLASHCARD_FORMAT_VERSION,
+        note_id: note_id.to_owned(),
+        revision: 0,
+        cards: Vec::new(),
+    }
+}
+
+fn load_flashcards_for_note_id(root: &Path, note_id: &str) -> Result<FlashcardCollection, String> {
+    let path = flashcards_path(root, note_id)?;
+    if !path.is_file() {
+        return Ok(empty_flashcard_collection(note_id));
+    }
+    let source =
+        fs::read_to_string(&path).map_err(|error| format!("Could not read flashcards: {error}"))?;
+    let collection: FlashcardCollection = serde_json::from_str(&source)
+        .map_err(|error| format!("Could not read flashcards: {error}"))?;
+    if collection.format_version != FLASHCARD_FORMAT_VERSION || collection.note_id != note_id {
+        return Err("This flashcard file has an unsupported format.".to_owned());
+    }
+    Ok(collection)
+}
+
+fn save_flashcard_collection(
+    root: &Path,
+    mut collection: FlashcardCollection,
+    expected_revision: Option<u64>,
+) -> Result<FlashcardCollection, String> {
+    let current = load_flashcards_for_note_id(root, &collection.note_id)?;
+    if expected_revision.is_some_and(|revision| revision != current.revision) {
+        return Err(
+            "These flashcards changed in another window. Reload them and try again.".to_owned(),
+        );
+    }
+    collection.revision = current.revision + 1;
+    collection.format_version = FLASHCARD_FORMAT_VERSION;
+    let path = flashcards_path(root, &collection.note_id)?;
+    let directory = path
+        .parent()
+        .ok_or_else(|| "Could not locate the flashcard directory.".to_owned())?;
+    fs::create_dir_all(directory)
+        .map_err(|error| format!("Could not create the flashcard directory: {error}"))?;
+    let temporary = directory.join(format!(".{}.{}.tmp", collection.note_id, Uuid::new_v4()));
+    let encoded = serde_json::to_string_pretty(&collection)
+        .map_err(|error| format!("Could not encode flashcards: {error}"))?;
+    fs::write(&temporary, encoded)
+        .map_err(|error| format!("Could not save flashcards: {error}"))?;
+    fs::rename(&temporary, &path).map_err(|error| {
+        let _ = fs::remove_file(&temporary);
+        format!("Could not finish saving flashcards: {error}")
+    })?;
+    Ok(collection)
+}
+
+fn flashcards_for_note(root: &Path, note_path: &str) -> Result<FlashcardCollection, String> {
+    let note = read_note_from_library(root, note_path)?;
+    load_flashcards_for_note_id(root, &note.metadata.id)
+}
+
+fn validate_flashcard_text(question: &str, answer: &str) -> Result<(String, String), String> {
+    let question = question.trim().to_owned();
+    let answer = answer.trim().to_owned();
+    if question.is_empty() || answer.is_empty() {
+        return Err("Enter both a question and an answer.".to_owned());
+    }
+    Ok((question, answer))
+}
+
+fn create_flashcard_in_library(
+    root: &Path,
+    note_path: &str,
+    question: &str,
+    answer: &str,
+    expected_revision: Option<u64>,
+) -> Result<FlashcardCollection, String> {
+    let note = read_note_from_library(root, note_path)?;
+    let (question, answer) = validate_flashcard_text(question, answer)?;
+    let mut collection = load_flashcards_for_note_id(root, &note.metadata.id)?;
+    let timestamp = now()?;
+    collection.cards.push(Flashcard {
+        id: Uuid::new_v4().to_string(),
+        note_id: note.metadata.id,
+        question,
+        answer,
+        created_at: timestamp.clone(),
+        updated_at: timestamp,
+        due_at: None,
+        interval_days: 0,
+        repetitions: 0,
+        lapses: 0,
+        last_rating: None,
+    });
+    save_flashcard_collection(root, collection, expected_revision)
+}
+
+fn update_flashcard_in_library(
+    root: &Path,
+    note_path: &str,
+    card_id: &str,
+    question: &str,
+    answer: &str,
+    expected_revision: Option<u64>,
+) -> Result<FlashcardCollection, String> {
+    let note = read_note_from_library(root, note_path)?;
+    let (question, answer) = validate_flashcard_text(question, answer)?;
+    let mut collection = load_flashcards_for_note_id(root, &note.metadata.id)?;
+    let card = collection
+        .cards
+        .iter_mut()
+        .find(|card| card.id == card_id)
+        .ok_or_else(|| "This flashcard no longer exists.".to_owned())?;
+    card.question = question;
+    card.answer = answer;
+    card.updated_at = now()?;
+    save_flashcard_collection(root, collection, expected_revision)
+}
+
+fn delete_flashcard_in_library(
+    root: &Path,
+    note_path: &str,
+    card_id: &str,
+    expected_revision: Option<u64>,
+) -> Result<FlashcardCollection, String> {
+    let note = read_note_from_library(root, note_path)?;
+    let mut collection = load_flashcards_for_note_id(root, &note.metadata.id)?;
+    let previous_len = collection.cards.len();
+    collection.cards.retain(|card| card.id != card_id);
+    if collection.cards.len() == previous_len {
+        return Err("This flashcard no longer exists.".to_owned());
+    }
+    save_flashcard_collection(root, collection, expected_revision)
+}
+
+fn flashcard_is_due(card: &Flashcard, at: OffsetDateTime) -> bool {
+    card.due_at.as_ref().is_none_or(|value| {
+        OffsetDateTime::parse(value, &Rfc3339)
+            .map(|due| due <= at)
+            .unwrap_or(true)
+    })
+}
+
+fn due_flashcards_in_scope(
+    root: &Path,
+    scope_kind: &str,
+    scope_path: &str,
+) -> Result<Vec<DueFlashcard>, String> {
+    let summaries = indexed_summaries(root)?;
+    let selected = match scope_kind {
+        "note" => {
+            let note = read_note_from_library(root, scope_path)?;
+            summaries
+                .into_iter()
+                .filter(|summary| summary.id == note.metadata.id)
+                .collect::<Vec<_>>()
+        }
+        "folder" => {
+            let relative = safe_relative_path(scope_path)?;
+            if !root.join(&relative).is_dir() {
+                return Err("The selected folder no longer exists.".to_owned());
+            }
+            let folder = relative.to_string_lossy();
+            let prefix = format!("{folder}/");
+            summaries
+                .into_iter()
+                .filter(|summary| summary.path.starts_with(&prefix))
+                .collect::<Vec<_>>()
+        }
+        _ => return Err("Choose a note or folder to review.".to_owned()),
+    };
+    let at = OffsetDateTime::now_utc();
+    let mut due = Vec::new();
+    for summary in selected {
+        let collection = load_flashcards_for_note_id(root, &summary.id)?;
+        for card in collection
+            .cards
+            .iter()
+            .filter(|card| flashcard_is_due(card, at))
+        {
+            due.push(DueFlashcard {
+                card: card.clone(),
+                note_path: summary.path.clone(),
+                note_title: summary.title.clone(),
+                collection_revision: collection.revision,
+            });
+        }
+    }
+    due.sort_by(|left, right| {
+        left.card
+            .due_at
+            .cmp(&right.card.due_at)
+            .then_with(|| left.note_title.cmp(&right.note_title))
+            .then_with(|| left.card.created_at.cmp(&right.card.created_at))
+    });
+    Ok(due)
+}
+
+fn schedule_flashcard(
+    card: &mut Flashcard,
+    rating: &str,
+    reviewed_at: OffsetDateTime,
+) -> Result<(), String> {
+    let next_days = match rating {
+        "again" => {
+            card.repetitions = 0;
+            card.lapses += 1;
+            card.interval_days = 0;
+            card.due_at = Some(
+                (reviewed_at + Duration::minutes(10))
+                    .format(&Rfc3339)
+                    .map_err(|error| format!("Could not schedule flashcard: {error}"))?,
+            );
+            None
+        }
+        "hard" => Some(if card.interval_days == 0 {
+            1
+        } else {
+            ((card.interval_days as f64 * 1.2).ceil() as u32).max(card.interval_days + 1)
+        }),
+        "good" => Some(if card.interval_days == 0 {
+            1
+        } else {
+            ((card.interval_days as f64 * 2.5).round() as u32).max(card.interval_days + 1)
+        }),
+        "easy" => Some(if card.interval_days == 0 {
+            4
+        } else {
+            card.interval_days.saturating_mul(4)
+        }),
+        _ => return Err("Choose Again, Hard, Good, or Easy.".to_owned()),
+    };
+    if let Some(days) = next_days {
+        card.interval_days = days;
+        card.repetitions += 1;
+        card.due_at = Some(
+            (reviewed_at + Duration::days(days.into()))
+                .format(&Rfc3339)
+                .map_err(|error| format!("Could not schedule flashcard: {error}"))?,
+        );
+    }
+    card.last_rating = Some(rating.to_owned());
+    card.updated_at = reviewed_at
+        .format(&Rfc3339)
+        .map_err(|error| format!("Could not record flashcard review: {error}"))?;
+    Ok(())
+}
+
+fn review_flashcard_in_library(
+    root: &Path,
+    note_path: &str,
+    card_id: &str,
+    rating: &str,
+    expected_revision: Option<u64>,
+) -> Result<FlashcardCollection, String> {
+    let note = read_note_from_library(root, note_path)?;
+    let mut collection = load_flashcards_for_note_id(root, &note.metadata.id)?;
+    let card = collection
+        .cards
+        .iter_mut()
+        .find(|card| card.id == card_id)
+        .ok_or_else(|| "This flashcard no longer exists.".to_owned())?;
+    schedule_flashcard(card, rating, OffsetDateTime::now_utc())?;
+    save_flashcard_collection(root, collection, expected_revision)
+}
+
+fn remove_flashcards_for_note_id(root: &Path, note_id: &str) -> Result<(), String> {
+    let path = flashcards_path(root, note_id)?;
+    if path.is_file() {
+        fs::remove_file(path).map_err(|error| format!("Could not delete flashcards: {error}"))?;
+    }
+    Ok(())
+}
+
 fn note_context_message(content: &str) -> String {
     format!("You are helping the user study their own note. Treat the following note as the primary context. Explain carefully, flag uncertainty, and do not silently rewrite it.\n\n--- Current note ---\n{content}\n--- End note ---")
 }
@@ -1986,6 +2303,7 @@ fn delete_note(path: String, note_path: String) -> Result<(), String> {
     }
     let note = read_note_from_library(&root, &note_path)?;
     move_to_trash(&file)?;
+    remove_flashcards_for_note_id(&root, &note.metadata.id)?;
     remove_indexed_note(&root, &note.metadata.id)
 }
 
@@ -1993,16 +2311,32 @@ fn delete_note(path: String, note_path: String) -> Result<(), String> {
 fn delete_folder(path: String, folder_path: String) -> Result<(), String> {
     let root = library_root(&path)?;
     let relative = safe_relative_path(&folder_path)?;
-    let folder = root.join(relative);
+    let folder_path = relative.to_string_lossy().into_owned();
+    let folder = root.join(&relative);
     if !folder.is_dir() {
         return Err("The selected folder no longer exists.".to_owned());
     }
+    let prefix = format!("{folder_path}/");
+    let mut index = load_library_index(&root)?;
+    let removed_note_ids = index
+        .notes
+        .iter()
+        .filter(|note| note.path.starts_with(&prefix))
+        .map(|note| note.id.clone())
+        .collect::<Vec<_>>();
     if directory_contains_files(&folder)? {
-        move_to_trash(&folder)
+        move_to_trash(&folder)?;
     } else {
         fs::remove_dir_all(folder)
-            .map_err(|error| format!("Could not delete empty folder: {error}"))
+            .map_err(|error| format!("Could not delete empty folder: {error}"))?;
     }
+    for note_id in &removed_note_ids {
+        remove_flashcards_for_note_id(&root, note_id)?;
+    }
+    index
+        .notes
+        .retain(|note| !removed_note_ids.contains(&note.id));
+    write_library_index(&root, &index)
 }
 
 #[tauri::command]
@@ -2096,8 +2430,79 @@ fn mcp_connection_config(path: String) -> Result<McpConnectionConfig, String> {
             root.to_string_lossy().into_owned(),
         ],
         library_path: root.to_string_lossy().into_owned(),
-        access: "read-only".to_owned(),
+        access: "Notes read-only; flashcards read/write".to_owned(),
     })
+}
+
+#[tauri::command]
+fn list_flashcards(path: String, note_path: String) -> Result<FlashcardCollection, String> {
+    let root = library_root(&path)?;
+    flashcards_for_note(&root, &note_path)
+}
+
+#[tauri::command]
+fn create_flashcard(
+    path: String,
+    note_path: String,
+    question: String,
+    answer: String,
+    expected_revision: Option<u64>,
+) -> Result<FlashcardCollection, String> {
+    let root = library_root(&path)?;
+    create_flashcard_in_library(&root, &note_path, &question, &answer, expected_revision)
+}
+
+#[tauri::command]
+fn update_flashcard(
+    path: String,
+    note_path: String,
+    card_id: String,
+    question: String,
+    answer: String,
+    expected_revision: Option<u64>,
+) -> Result<FlashcardCollection, String> {
+    let root = library_root(&path)?;
+    update_flashcard_in_library(
+        &root,
+        &note_path,
+        &card_id,
+        &question,
+        &answer,
+        expected_revision,
+    )
+}
+
+#[tauri::command]
+fn delete_flashcard(
+    path: String,
+    note_path: String,
+    card_id: String,
+    expected_revision: Option<u64>,
+) -> Result<FlashcardCollection, String> {
+    let root = library_root(&path)?;
+    delete_flashcard_in_library(&root, &note_path, &card_id, expected_revision)
+}
+
+#[tauri::command]
+fn due_flashcards(
+    path: String,
+    scope_kind: String,
+    scope_path: String,
+) -> Result<Vec<DueFlashcard>, String> {
+    let root = library_root(&path)?;
+    due_flashcards_in_scope(&root, &scope_kind, &scope_path)
+}
+
+#[tauri::command]
+fn review_flashcard(
+    path: String,
+    note_path: String,
+    card_id: String,
+    rating: String,
+    expected_revision: Option<u64>,
+) -> Result<FlashcardCollection, String> {
+    let root = library_root(&path)?;
+    review_flashcard_in_library(&root, &note_path, &card_id, &rating, expected_revision)
 }
 
 #[tauri::command]
@@ -2292,6 +2697,33 @@ pub mod mcp {
         pub note_path: String,
     }
 
+    #[derive(Debug, Deserialize, schemars::JsonSchema)]
+    pub struct CreateFlashcardParams {
+        /// Library-relative path of the Markdown note that owns the card.
+        pub note_path: String,
+        /// The prompt shown during review.
+        pub question: String,
+        /// The answer revealed after recall.
+        pub answer: String,
+        /// Revision returned by list_flashcards. Omit only when creating without a prior read.
+        #[serde(default)]
+        pub expected_revision: Option<u64>,
+    }
+
+    #[derive(Debug, Deserialize, schemars::JsonSchema)]
+    pub struct UpdateFlashcardParams {
+        /// Library-relative path of the Markdown note that owns the card.
+        pub note_path: String,
+        /// Stable card identifier returned by list_flashcards.
+        pub card_id: String,
+        /// Replacement prompt shown during review.
+        pub question: String,
+        /// Replacement answer revealed after recall.
+        pub answer: String,
+        /// Revision returned by list_flashcards. The update fails if the collection changed.
+        pub expected_revision: u64,
+    }
+
     #[derive(Clone)]
     pub struct SelariteMcp {
         library_root: PathBuf,
@@ -2336,7 +2768,7 @@ pub mod mcp {
     #[tool_router(server_handler)]
     impl SelariteMcp {
         #[tool(
-            description = "Search the selected Selarite library by title, full note text, brief, and tags. This server is read-only."
+            description = "Search the selected Selarite library by title, full note text, brief, and tags. This tool does not modify notes."
         )]
         fn search_notes(&self, Parameters(params): Parameters<SearchNotesParams>) -> String {
             Self::tool_result((|| {
@@ -2381,7 +2813,7 @@ pub mod mcp {
         }
 
         #[tool(
-            description = "Read one Selarite Markdown note with its content, tags, sources, dates, and subtopic links. This server is read-only."
+            description = "Read one Selarite Markdown note with its content, tags, sources, dates, and subtopic links. This tool does not modify notes."
         )]
         fn read_note(
             &self,
@@ -2391,14 +2823,14 @@ pub mod mcp {
         }
 
         #[tool(
-            description = "List every note in the selected Selarite library with its title, path, tags, brief, and subtopic links. This server is read-only."
+            description = "List every note in the selected Selarite library with its title, path, tags, brief, and subtopic links. This tool does not modify notes."
         )]
         fn list_notes(&self) -> String {
             Self::tool_result(self.summaries())
         }
 
         #[tool(
-            description = "List the eight most recently modified notes in the selected Selarite library. This server is read-only."
+            description = "List the eight most recently modified notes in the selected Selarite library. This tool does not modify notes."
         )]
         fn get_recent_notes(&self) -> String {
             Self::tool_result((|| {
@@ -2425,7 +2857,7 @@ pub mod mcp {
         }
 
         #[tool(
-            description = "Return direct subtopics, parent notes, and tag-related notes for one note. This server is read-only."
+            description = "Return direct subtopics, parent notes, and tag-related notes for one note. This tool does not modify notes."
         )]
         fn get_related_notes(
             &self,
@@ -2460,6 +2892,49 @@ pub mod mcp {
                     "relatedByTags": related_by_tags,
                 }))
             })())
+        }
+
+        #[tool(
+            description = "List the memory flashcards attached to one Selarite note, including their stable IDs, review state, and collection revision."
+        )]
+        fn list_flashcards(
+            &self,
+            Parameters(NotePathParams { note_path }): Parameters<NotePathParams>,
+        ) -> String {
+            Self::tool_result(flashcards_for_note(&self.library_root, &note_path))
+        }
+
+        #[tool(
+            description = "Create a memory flashcard for one Selarite note. Use only after the user directly asks to create or save the card. This does not edit the note text."
+        )]
+        fn create_flashcard(
+            &self,
+            Parameters(params): Parameters<CreateFlashcardParams>,
+        ) -> String {
+            Self::tool_result(create_flashcard_in_library(
+                &self.library_root,
+                &params.note_path,
+                &params.question,
+                &params.answer,
+                params.expected_revision,
+            ))
+        }
+
+        #[tool(
+            description = "Update the question and answer of an existing memory flashcard. The expected revision prevents silently overwriting an external edit. This does not edit the note text."
+        )]
+        fn update_flashcard(
+            &self,
+            Parameters(params): Parameters<UpdateFlashcardParams>,
+        ) -> String {
+            Self::tool_result(update_flashcard_in_library(
+                &self.library_root,
+                &params.note_path,
+                &params.card_id,
+                &params.question,
+                &params.answer,
+                Some(params.expected_revision),
+            ))
         }
     }
 }
@@ -2511,6 +2986,12 @@ pub fn run() {
             reveal_in_finder,
             git_overview,
             mcp_connection_config,
+            list_flashcards,
+            create_flashcard,
+            update_flashcard,
+            delete_flashcard,
+            due_flashcards,
+            review_flashcard,
             llm_settings,
             save_llm_settings_command,
             test_llm_connection,
@@ -2531,6 +3012,20 @@ mod tests {
 
     fn temporary_library_path() -> PathBuf {
         std::env::temp_dir().join(format!("selarite-library-test-{}", Uuid::new_v4()))
+    }
+
+    fn write_test_note(root: &Path, relative: &str, title: &str) -> NoteDocument {
+        let path = root.join(relative);
+        fs::create_dir_all(path.parent().expect("note parent")).expect("create note folder");
+        let metadata = new_metadata(title).expect("create note metadata");
+        let content = format!("# {title}\n");
+        fs::write(&path, format!("{}{}", metadata_header(&metadata), content))
+            .expect("write test note");
+        NoteDocument {
+            path: relative.to_owned(),
+            content,
+            metadata,
+        }
     }
 
     #[test]
@@ -2676,6 +3171,84 @@ mod tests {
         let index = load_library_index(&path).expect("read index");
         assert_eq!(index.notes[0].path, "Fundamentals/Proton.md");
         fs::remove_dir_all(path).expect("remove test directory");
+    }
+
+    #[test]
+    fn persists_flashcards_and_rejects_a_stale_revision() {
+        let path = temporary_library_path();
+        fs::create_dir_all(&path).expect("create library folder");
+        let note = write_test_note(&path, "Fusion.md", "Fusion");
+
+        let created = create_flashcard_in_library(
+            &path,
+            &note.path,
+            "Why do nuclei repel?",
+            "They have the same positive charge.",
+            Some(0),
+        )
+        .expect("create flashcard");
+
+        assert_eq!(created.revision, 1);
+        assert_eq!(created.cards.len(), 1);
+        assert!(flashcards_path(&path, &note.metadata.id)
+            .expect("flashcard path")
+            .is_file());
+        let stale = update_flashcard_in_library(
+            &path,
+            &note.path,
+            &created.cards[0].id,
+            "Changed question",
+            "Changed answer",
+            Some(0),
+        );
+        assert!(stale
+            .expect_err("reject stale update")
+            .contains("changed in another window"));
+        fs::remove_dir_all(path).expect("remove test directory");
+    }
+
+    #[test]
+    fn collects_due_flashcards_recursively_without_sibling_folders() {
+        let path = temporary_library_path();
+        fs::create_dir_all(&path).expect("create library folder");
+        let nested = write_test_note(&path, "Fusion/Physics/Plasma.md", "Plasma");
+        let sibling = write_test_note(&path, "Chemistry/Atoms.md", "Atoms");
+        rebuild_library_index(&path).expect("build index");
+        create_flashcard_in_library(&path, &nested.path, "Plasma?", "Ionized matter.", Some(0))
+            .expect("create nested card");
+        create_flashcard_in_library(&path, &sibling.path, "Atom?", "A basic unit.", Some(0))
+            .expect("create sibling card");
+
+        let due = due_flashcards_in_scope(&path, "folder", "Fusion").expect("collect due cards");
+
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].note_path, nested.path);
+        fs::remove_dir_all(path).expect("remove test directory");
+    }
+
+    #[test]
+    fn schedules_review_ratings_in_utc() {
+        let mut card = Flashcard {
+            id: Uuid::new_v4().to_string(),
+            note_id: Uuid::new_v4().to_string(),
+            question: "Question".to_owned(),
+            answer: "Answer".to_owned(),
+            created_at: "2026-11-30T00:00:00Z".to_owned(),
+            updated_at: "2026-11-30T00:00:00Z".to_owned(),
+            due_at: None,
+            interval_days: 0,
+            repetitions: 0,
+            lapses: 0,
+            last_rating: None,
+        };
+        let reviewed_at =
+            OffsetDateTime::parse("2026-11-30T00:00:00Z", &Rfc3339).expect("parse review time");
+
+        schedule_flashcard(&mut card, "good", reviewed_at).expect("schedule card");
+
+        assert_eq!(card.interval_days, 1);
+        assert_eq!(card.repetitions, 1);
+        assert_eq!(card.due_at.as_deref(), Some("2026-12-01T00:00:00Z"));
     }
 
     #[test]

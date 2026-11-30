@@ -55,8 +55,25 @@ export type McpConnectionConfig = {
   command: string;
   args: string[];
   libraryPath: string;
-  access: 'read-only';
+  access: string;
 };
+
+export type Flashcard = {
+  id: string;
+  noteId: string;
+  question: string;
+  answer: string;
+  createdAt: string;
+  updatedAt: string;
+  dueAt: string | null;
+  intervalDays: number;
+  repetitions: number;
+  lapses: number;
+  lastRating: FlashcardRating | null;
+};
+export type FlashcardCollection = { formatVersion: number; noteId: string; revision: number; cards: Flashcard[] };
+export type DueFlashcard = { card: Flashcard; notePath: string; noteTitle: string; collectionRevision: number };
+export type FlashcardRating = 'again' | 'hard' | 'good' | 'easy';
 
 export type LlmSettings = {
   provider: 'openai' | 'compatible';
@@ -130,6 +147,13 @@ export async function getGitOverview(path: string, notePath?: string): Promise<G
 export async function getMcpConnectionConfig(path: string): Promise<McpConnectionConfig> {
   return invoke<McpConnectionConfig>('mcp_connection_config', { path });
 }
+
+export async function getFlashcards(path: string, notePath: string): Promise<FlashcardCollection> { return invoke<FlashcardCollection>('list_flashcards', { path, notePath }); }
+export async function createFlashcard(path: string, notePath: string, question: string, answer: string, expectedRevision: number): Promise<FlashcardCollection> { return invoke<FlashcardCollection>('create_flashcard', { path, notePath, question, answer, expectedRevision }); }
+export async function updateFlashcard(path: string, notePath: string, cardId: string, question: string, answer: string, expectedRevision: number): Promise<FlashcardCollection> { return invoke<FlashcardCollection>('update_flashcard', { path, notePath, cardId, question, answer, expectedRevision }); }
+export async function deleteFlashcard(path: string, notePath: string, cardId: string, expectedRevision: number): Promise<FlashcardCollection> { return invoke<FlashcardCollection>('delete_flashcard', { path, notePath, cardId, expectedRevision }); }
+export async function getDueFlashcards(path: string, scopeKind: 'note' | 'folder', scopePath: string): Promise<DueFlashcard[]> { return invoke<DueFlashcard[]>('due_flashcards', { path, scopeKind, scopePath }); }
+export async function reviewFlashcard(path: string, notePath: string, cardId: string, rating: FlashcardRating, expectedRevision: number): Promise<FlashcardCollection> { return invoke<FlashcardCollection>('review_flashcard', { path, notePath, cardId, rating, expectedRevision }); }
 
 export async function renameNote(path: string, notePath: string, name: string): Promise<string> { return invoke<string>('rename_note', { path, notePath, name }); }
 export async function renameFolder(path: string, folderPath: string, name: string): Promise<string> { return invoke<string>('rename_folder', { path, folderPath, name }); }

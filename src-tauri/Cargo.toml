@@ -1,6 +1,6 @@
 [package]
 name = "selarite"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local knowledge base for handwritten notes"
 authors = ["Dmitrii"]
 edition = "2021"
