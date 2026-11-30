@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button } from '@astryxdesign/core/Button';
-import { Brain, Check, ChevronDown, MoreHorizontal, Play, Plus, Trash2, X } from 'lucide-react';
+import { Brain, Check, ChevronDown, MoreHorizontal, Play, Plus, Trash2, Undo2, X } from 'lucide-react';
 import {
-  createFlashcard,
   deleteFlashcard,
   getDueFlashcards,
   getFlashcards,
   reviewFlashcard,
-  updateFlashcard,
   type DueFlashcard,
   type Flashcard,
   type FlashcardCollection,
@@ -16,7 +14,7 @@ import {
 
 export type ReviewScope = { kind: 'note' | 'folder'; path: string; label: string };
 
-type CardDraft = { card: Flashcard | null; question: string; answer: string; revision: number };
+export type FlashcardDraft = { notePath: string; card: Flashcard | null; question: string; answer: string; revision: number };
 type DeleteTarget = { card: Flashcard; revision: number };
 type FlashcardGroupKey = 'due' | 'today' | 'tomorrow' | 'later';
 type FlashcardGroup = { key: FlashcardGroupKey; label: string; cards: Flashcard[] };
@@ -62,17 +60,20 @@ function formatDueTime(card: Flashcard, now: number) {
   return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(dueAt);
 }
 
-function CardEditor({ draft, working, onCancel, onSave }: { draft: CardDraft; working: boolean; onCancel: () => void; onSave: (question: string, answer: string) => void }) {
-  const [question, setQuestion] = useState(draft.question);
-  const [answer, setAnswer] = useState(draft.answer);
-  return <div className="flashcard-backdrop" role="presentation"><form className="flashcard-editor" role="dialog" aria-label={draft.card ? 'Edit flashcard' : 'New flashcard'} onSubmit={event => { event.preventDefault(); onSave(question, answer); }}>
-    <header><strong>{draft.card ? 'Edit flashcard' : 'New flashcard'}</strong><Button label="Close" variant="ghost" size="sm" isIconOnly icon={<X size={17} />} onClick={onCancel} /></header>
+export const isFlashcardDraftDirty = (draft: FlashcardDraft) => draft.card
+  ? draft.question !== draft.card.question || draft.answer !== draft.card.answer
+  : Boolean(draft.question.trim() || draft.answer.trim());
+
+export function FlashcardEditorDock({ draft, working, confirmNavigation, onChange, onSave, onClose, onDiscard, onKeepEditing }: { draft: FlashcardDraft; working: boolean; confirmNavigation: boolean; onChange: (draft: FlashcardDraft) => void; onSave: () => void; onClose: () => void; onDiscard: () => void; onKeepEditing: () => void }) {
+  const valid = Boolean(draft.question.trim() && draft.answer.trim());
+  return <form className="flashcard-editor-dock" aria-label={draft.card ? 'Edit flashcard' : 'New flashcard'} onSubmit={event => { event.preventDefault(); onSave(); }}>
+    <header><strong>{draft.card ? 'Edit flashcard' : 'New flashcard'}</strong><span><Button label="Close flashcard editor" tooltip="Close" variant="secondary" size="sm" isIconOnly icon={<X size={17} />} onClick={onClose} /><Button label="Save flashcard" tooltip="Save" variant="primary" size="sm" type="submit" isIconOnly icon={<Check size={17} />} isDisabled={working || !valid} /></span></header>
     <div className="flashcard-editor-fields">
-      <label><span>Question</span><textarea autoFocus value={question} onChange={event => setQuestion(event.target.value)} /></label>
-      <label><span>Answer</span><textarea value={answer} onChange={event => setAnswer(event.target.value)} /></label>
+      <label><span>Question</span><textarea autoFocus value={draft.question} onChange={event => onChange({ ...draft, question: event.target.value })} /></label>
+      <label><span>Answer</span><textarea value={draft.answer} onChange={event => onChange({ ...draft, answer: event.target.value })} /></label>
     </div>
-    <footer><Button label="Cancel editing" tooltip="Cancel" variant="secondary" size="sm" isIconOnly icon={<X size={17} />} onClick={onCancel} /><Button label="Save flashcard" tooltip="Save" variant="primary" size="sm" type="submit" isIconOnly icon={<Check size={17} />} isDisabled={working || !question.trim() || !answer.trim()} /></footer>
-  </form></div>;
+    {confirmNavigation && <footer><strong>Save changes to this flashcard?</strong><span><Button label="Keep editing" tooltip="Keep editing" variant="secondary" size="sm" isIconOnly icon={<Undo2 size={17} />} onClick={onKeepEditing} /><Button label="Discard changes and continue" tooltip="Discard changes" variant="secondary" size="sm" isIconOnly icon={<Trash2 size={17} />} onClick={onDiscard} /><Button label="Save changes and continue" tooltip="Save changes" variant="primary" size="sm" isIconOnly icon={<Check size={17} />} onClick={onSave} isDisabled={working || !valid} /></span></footer>}
+  </form>;
 }
 
 function DeleteCardDialog({ target, working, onCancel, onDelete }: { target: DeleteTarget; working: boolean; onCancel: () => void; onDelete: () => void }) {
@@ -83,9 +84,8 @@ function DeleteCardDialog({ target, working, onCancel, onDelete }: { target: Del
   </section></div>;
 }
 
-export function FlashcardsPanel({ libraryPath, notePath, onStudy, onError }: { libraryPath: string; notePath: string; onStudy: () => void; onError: (message: string) => void }) {
+export function FlashcardsPanel({ libraryPath, notePath, refreshVersion, onEdit, onStudy, onError }: { libraryPath: string; notePath: string; refreshVersion: number; onEdit: (draft: FlashcardDraft) => void; onStudy: () => void; onError: (message: string) => void }) {
   const [collection, setCollection] = useState<FlashcardCollection | null>(null);
-  const [draft, setDraft] = useState<CardDraft | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [menuCardId, setMenuCardId] = useState<string | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<FlashcardGroupKey>>(() => new Set());
@@ -103,7 +103,7 @@ export function FlashcardsPanel({ libraryPath, notePath, onStudy, onError }: { l
     void load().catch(reason => { if (!cancelled) onError(String(reason)); });
     const timer = window.setInterval(() => { void load().catch(() => undefined); }, 2000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [load, onError]);
+  }, [load, onError, refreshVersion]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
@@ -113,20 +113,6 @@ export function FlashcardsPanel({ libraryPath, notePath, onStudy, onError }: { l
   if (!collection) return <div className="empty-state"><strong>Loading flashcards…</strong></div>;
   const dueCount = collection.cards.filter(card => isDue(card, now)).length;
   const groups = groupFlashcards(collection.cards, now);
-  const save = async (question: string, answer: string) => {
-    if (!draft) return;
-    setWorking(true);
-    try {
-      const next = draft.card
-        ? await updateFlashcard(libraryPath, notePath, draft.card.id, question, answer, draft.revision)
-        : await createFlashcard(libraryPath, notePath, question, answer, draft.revision);
-      setCollection(next);
-      setDraft(null);
-    } catch (reason) {
-      onError(String(reason));
-      await load().catch(() => undefined);
-    } finally { setWorking(false); }
-  };
   const remove = async () => {
     if (!deleteTarget) return;
     setWorking(true);
@@ -138,7 +124,7 @@ export function FlashcardsPanel({ libraryPath, notePath, onStudy, onError }: { l
       await load().catch(() => undefined);
     } finally { setWorking(false); }
   };
-  const edit = (card: Flashcard) => { setMenuCardId(null); setDraft({ card, question: card.question, answer: card.answer, revision: collection.revision }); };
+  const edit = (card: Flashcard) => { setMenuCardId(null); onEdit({ notePath, card, question: card.question, answer: card.answer, revision: collection.revision }); };
   const toggleGroup = (key: FlashcardGroupKey) => setCollapsedGroups(current => {
     const next = new Set(current);
     if (next.has(key)) next.delete(key); else next.add(key);
@@ -146,7 +132,7 @@ export function FlashcardsPanel({ libraryPath, notePath, onStudy, onError }: { l
   });
   return <>
     <div className="flashcards-panel">
-      <header className="flashcards-heading"><span><Button label="Add flashcard" tooltip="Add flashcard" variant="primary" size="sm" isIconOnly icon={<Plus size={17} />} onClick={() => setDraft({ card: null, question: '', answer: '', revision: collection.revision })} />{collection.cards.length > 0 && <Button label="Start review" tooltip="Start review" variant="primary" size="sm" isIconOnly icon={<Play size={17} />} onClick={onStudy} isDisabled={!dueCount} />}</span></header>
+      <header className="flashcards-heading"><span><Button label="Add flashcard" tooltip="Add flashcard" variant="primary" size="sm" isIconOnly icon={<Plus size={17} />} onClick={() => onEdit({ notePath, card: null, question: '', answer: '', revision: collection.revision })} />{collection.cards.length > 0 && <Button label="Start review" tooltip="Start review" variant="primary" size="sm" isIconOnly icon={<Play size={17} />} onClick={onStudy} isDisabled={!dueCount} />}</span></header>
       {collection.cards.length ? <div className="flashcard-groups">{groups.map(group => {
         const collapsed = collapsedGroups.has(group.key);
         return <section className="flashcard-group" key={group.key}>
@@ -158,7 +144,6 @@ export function FlashcardsPanel({ libraryPath, notePath, onStudy, onError }: { l
         </section>;
       })}</div> : <div className="empty-state"><Brain size={26} /><strong>No flashcards yet</strong></div>}
     </div>
-    {draft && <CardEditor draft={draft} working={working} onCancel={() => setDraft(null)} onSave={(question, answer) => void save(question, answer)} />}
     {deleteTarget && <DeleteCardDialog target={deleteTarget} working={working} onCancel={() => setDeleteTarget(null)} onDelete={() => void remove()} />}
   </>;
 }

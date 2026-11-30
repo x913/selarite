@@ -18,6 +18,7 @@ button { font: inherit; }
 .breadcrumb strong { color: #303634; font-weight: 590; overflow: hidden; text-overflow: ellipsis; }
 .topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 2px; }
 .workspace { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+.document-column { display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; overflow: hidden; }
 .library { width: 248px; flex: 0 0 248px; border-right: 1px solid #e2e6e3; background: #fbfcfb; padding: 17px 10px; display: flex; flex-direction: column; gap: 14px; }
 .library-heading, .panel-heading { display: flex; align-items: center; justify-content: space-between; font-weight: 650; font-size: 14px; padding: 0 3px; }
 .section-toggle { display: inline-flex; align-items: center; gap: 5px; border: 0; padding: 2px 0; background: transparent; color: inherit; font: inherit; font-weight: inherit; }
@@ -197,16 +198,21 @@ button { font: inherit; }
 .flashcard-row-menu > div button { display: block; width: 100%; border: 0; border-radius: 4px; padding: 6px 7px; background: transparent; color: #35413b; font-size: 12px; text-align: left; }
 .flashcard-row-menu > div button:hover { background: #eef3ef; }
 .flashcard-row-menu > div button:last-child { color: #9b4035; }
+.flashcard-editor-dock { display: flex; min-height: 250px; flex: 0 0 250px; flex-direction: column; border-top: 1px solid #d8dfda; background: #f8faf8; box-shadow: 0 -8px 24px rgba(28, 47, 36, .06); }
+.flashcard-editor-dock header { display: flex; min-height: 47px; align-items: center; justify-content: space-between; padding: 7px 14px; border-bottom: 1px solid #e0e5e2; color: #35413b; }
+.flashcard-editor-dock header strong { font-size: 13px; font-weight: 650; }
+.flashcard-editor-dock header span, .flashcard-editor-dock footer span { display: flex; align-items: center; gap: 6px; }
+.flashcard-editor-dock .flashcard-editor-fields { display: grid; min-height: 0; flex: 1; grid-template-columns: 1fr 1fr; gap: 12px; padding: 12px 14px; }
+.flashcard-editor-dock label { display: flex; min-width: 0; min-height: 0; flex-direction: column; gap: 6px; color: #53605a; font-size: 11px; font-weight: 650; }
+.flashcard-editor-dock textarea { min-height: 0; flex: 1; resize: none; border: 1px solid #dce3de; border-radius: 7px; padding: 9px 10px; color: #29322d; background: #fff; font: 13px/1.45 inherit; outline: none; }
+.flashcard-editor-dock textarea:focus { border-color: #69967c; box-shadow: 0 0 0 3px rgba(62, 126, 88, .1); }
+.flashcard-editor-dock footer { display: flex; min-height: 49px; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 14px; border-top: 1px solid #dfe5e1; background: #eff3f0; color: #53605a; }
+.flashcard-editor-dock footer strong { font-size: 12px; font-weight: 600; }
 .flashcard-backdrop { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; background: rgba(31, 39, 34, .22); }
-.flashcard-editor, .flashcard-delete { width: min(560px, calc(100vw - 36px)); overflow: hidden; border: 1px solid #dce3de; border-radius: 11px; background: #fff; box-shadow: 0 20px 52px rgba(23, 41, 30, .2); }
-.flashcard-editor header, .flashcard-editor footer, .flashcard-delete header, .flashcard-delete footer, .review-dialog header, .review-dialog footer { display: flex; align-items: center; justify-content: space-between; padding: 13px 16px; background: #eff3f0; }
-.flashcard-editor header, .flashcard-delete header, .review-dialog header { border-bottom: 1px solid #dfe5e1; }
-.flashcard-editor footer, .flashcard-delete footer, .review-dialog footer { justify-content: flex-end; gap: 8px; border-top: 1px solid #dfe5e1; }
-.flashcard-editor-fields { display: flex; flex-direction: column; gap: 16px; padding: 18px 16px; }
-.flashcard-editor label { display: flex; flex-direction: column; gap: 7px; color: #53605a; font-size: 12px; font-weight: 650; }
-.flashcard-editor textarea { min-height: 105px; resize: vertical; border: 1px solid #dce3de; border-radius: 7px; padding: 9px 10px; color: #29322d; background: #fff; font: 14px/1.5 inherit; outline: none; }
-.flashcard-editor textarea:focus { border-color: #69967c; box-shadow: 0 0 0 3px rgba(62, 126, 88, .1); }
-.flashcard-delete { width: min(430px, calc(100vw - 36px)); }
+.flashcard-delete { width: min(430px, calc(100vw - 36px)); overflow: hidden; border: 1px solid #dce3de; border-radius: 11px; background: #fff; box-shadow: 0 20px 52px rgba(23, 41, 30, .2); }
+.flashcard-delete header, .flashcard-delete footer, .review-dialog header, .review-dialog footer { display: flex; align-items: center; justify-content: space-between; padding: 13px 16px; background: #eff3f0; }
+.flashcard-delete header, .review-dialog header { border-bottom: 1px solid #dfe5e1; }
+.flashcard-delete footer, .review-dialog footer { justify-content: flex-end; gap: 8px; border-top: 1px solid #dfe5e1; }
 .flashcard-delete p { margin: 0; padding: 22px 16px; color: #4d5752; font-size: 13px; line-height: 1.45; }
 .review-backdrop { z-index: 95; }
 .review-dialog { display: flex; width: min(720px, calc(100vw - 36px)); min-height: min(520px, calc(100vh - 48px)); max-height: calc(100vh - 48px); flex-direction: column; overflow: hidden; border: 1px solid #dce3de; border-radius: 13px; background: #fff; box-shadow: 0 22px 60px rgba(23, 41, 30, .24); }
