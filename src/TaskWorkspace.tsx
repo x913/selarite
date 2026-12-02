@@ -15,6 +15,7 @@ export const tasksLabel = taskLocale === "ru" ? "Задачи" : "Tasks";
 type Props = {
   path: string;
   taskPath?: string | null;
+  onSnapshot?: (document: TaskDocument) => void;
 };
 
 const currentKey = (path: string, taskPath?: string | null) =>
@@ -24,6 +25,7 @@ export default function TaskWorkspace(
   {
     path,
     taskPath,
+    onSnapshot,
   }: Props,
 ) {
   const target = taskPath ?? null;
@@ -38,6 +40,9 @@ export default function TaskWorkspace(
     setTaskDocument(null);
     setError("");
   }, [key]);
+  useEffect(() => {
+    if (taskDocument) onSnapshot?.(taskDocument);
+  }, [key, onSnapshot, taskDocument]);
   const refresh = useCallback(async () => {
     if (!target) return;
     const version = ++requestRef.current;

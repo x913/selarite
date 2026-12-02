@@ -44,6 +44,7 @@ export type TaskDocument = {
   sections: TaskSection[];
   body: string;
 };
+export type TaskProgress = { done: number; total: number; percent: number };
 export type Task = TaskItem & {
   phase: string;
   revision: string;
@@ -192,6 +193,14 @@ const sectionDisplayCode = (section: TaskSection) => {
   if (prefix) return prefix;
   const legacyNumber = section.id.match(/^S(\d+)$/i)?.[1];
   return legacyNumber ? `P${Number(legacyNumber)}` : "";
+};
+
+export const getTaskProgress = (sections: TaskSection[]): TaskProgress => {
+  const items = sections.flatMap((section) => section.items)
+    .filter((item) => item.status !== "discussion");
+  const total = items.length;
+  const done = items.filter((item) => item.status === "done").length;
+  return { done, total, percent: total ? Math.round((done / total) * 100) : 0 };
 };
 
 function Modal(
@@ -1100,11 +1109,7 @@ export function TaskDocumentDashboard(
               ? statusOrder.indexOf(a.status) - statusOrder.indexOf(b.status)
               : displayCode(a).localeCompare(displayCode(b), undefined, { numeric: true })
           );
-          const done = section.items.filter((item) =>
-            item.status === "done"
-          ).length;
-          const planned =
-            section.items.filter((item) => item.status !== "discussion").length;
+          const sectionProgress = getTaskProgress([section]);
           const isCollapsed = collapsed.has(section.id);
           return (
             <section className="task-section" key={section.id}>
@@ -1137,13 +1142,13 @@ export function TaskDocumentDashboard(
                     onClick={() => openEditor(section, null)}
                   />
                 </div>
-                {planned > 0 && (
+                {sectionProgress.total > 0 && (
                   <span className="task-progress" title={labels.progress}>
-                    {`${done}/${planned}`}
+                    {`${sectionProgress.done}/${sectionProgress.total}`}
                     <progress
                       aria-label={labels.progress}
-                      value={done}
-                      max={planned}
+                      value={sectionProgress.done}
+                      max={sectionProgress.total}
                     />
                   </span>
                 )}

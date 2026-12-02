@@ -16,6 +16,11 @@ button { font: inherit; }
 .topbar { height: 52px; border-bottom: 1px solid #e2e6e3; display: flex; align-items: center; gap: 12px; padding: 0 14px 0 8px; background: rgba(255, 255, 255, .86); }
 .breadcrumb { display: flex; gap: 7px; align-items: center; font-size: 13px; color: #6e7675; min-width: 0; overflow: hidden; white-space: nowrap; }
 .breadcrumb strong { color: #303634; font-weight: 590; overflow: hidden; text-overflow: ellipsis; }
+.breadcrumb-progress { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; color: #56665b; font-size: 11px; font-variant-numeric: tabular-nums; }
+.breadcrumb-progress progress { width: 42px; height: 4px; appearance: none; border: 0; border-radius: 4px; overflow: hidden; background: #d6dfd8; }
+.breadcrumb-progress progress::-webkit-progress-bar { background: #d6dfd8; }
+.breadcrumb-progress progress::-webkit-progress-value { background: #538765; }
+.breadcrumb-progress progress::-moz-progress-bar { background: #538765; }
 .topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 2px; }
 .workspace { flex: 1; min-height: 0; display: flex; overflow: hidden; }
 .task-workspace { min-width: 0; flex: 1; overflow: auto; background: white; }
