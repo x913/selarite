@@ -235,17 +235,112 @@ function svgDataUri(svg: string): string {
 
 function drawingImageNodeView(
   node: ProseMirrorNode,
-  _view: EditorView,
-  _getPos: (() => number | undefined) | boolean,
+  view: EditorView,
+  getPos: (() => number | undefined) | boolean,
   notePathRef: { current: string },
   resolvePreviewRef: { current: (drawingId: string) => Promise<string> },
   onDrawRef: { current: (request: DrawingRequest) => void },
 ) {
+  const wrapper = document.createElement('span');
+  wrapper.className = 'selarite-drawing-preview';
+  wrapper.contentEditable = 'false';
   const image = document.createElement('img');
+  const handle = document.createElement('span');
+  const popover = document.createElement('span');
+  const deleteButton = document.createElement('button');
   const src = String(node.attrs.src ?? '');
   const drawingId = drawingIdForSrc(src, notePathRef.current);
+  let currentNode = node;
+  let selected = false;
+  let resizing = false;
+  let resizeStartX = 0;
+  let resizeStartWidth = 0;
+  let resizeWidth = drawingWidthFromNode(node);
+  const isRussian = () => document.documentElement.lang.toLowerCase().startsWith('ru') || document.body.dataset.locale === 'ru' || navigator.language.toLowerCase().startsWith('ru');
+  const refreshLabels = () => {
+    const label = isRussian() ? 'Удалить изображение' : 'Delete image';
+    deleteButton.textContent = label;
+    deleteButton.title = label;
+    deleteButton.setAttribute('aria-label', label);
+    popover.setAttribute('aria-label', label);
+  };
+  const setSelected = (value: boolean, pointerY?: number) => {
+    selected = value;
+    wrapper.classList.toggle('is-selected', value);
+    popover.hidden = !value;
+    handle.hidden = false;
+    if (value) {
+      const rect = wrapper.getBoundingClientRect();
+      const pane = wrapper.closest('.note-pane')?.getBoundingClientRect();
+      const gutter = rect.left - (pane?.left ?? 0);
+      if (pane && gutter < popover.offsetWidth + 10) wrapper.classList.add('popover-left-edge');
+      else wrapper.classList.remove('popover-left-edge');
+      if (pointerY !== undefined) popover.style.top = `${Math.max(12, Math.min(rect.height - 12, pointerY - rect.top))}px`;
+    }
+  };
+  const getImagePosition = () => typeof getPos === 'function' ? getPos() : undefined;
+  const updateWidth = (width: number) => {
+    resizeWidth = width;
+    image.style.width = `${width}px`;
+    image.style.height = 'auto';
+  };
+  const deleteEmbed = (event: MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const position = getImagePosition();
+    if (position === undefined) return;
+    view.dispatch(view.state.tr.delete(position, position + currentNode.nodeSize).scrollIntoView());
+    view.focus();
+  };
+  const onResizeStart = (event: PointerEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    resizing = true;
+    resizeStartX = event.clientX;
+    resizeStartWidth = image.getBoundingClientRect().width || resizeWidth || image.clientWidth;
+    handle.setPointerCapture(event.pointerId);
+    wrapper.classList.add('is-resizing');
+  };
+  const onResizeMove = (event: PointerEvent) => {
+    if (!resizing) return;
+    const parentWidth = wrapper.parentElement?.getBoundingClientRect().width ?? Number.POSITIVE_INFINITY;
+    updateWidth(Math.max(120, Math.min(parentWidth, resizeStartWidth + event.clientX - resizeStartX)));
+  };
+  const onResizeEnd = () => {
+    if (!resizing) return;
+    resizing = false;
+    wrapper.classList.remove('is-resizing');
+    const position = getImagePosition();
+    if (position === undefined || resizeWidth === null || !Number.isFinite(resizeWidth)) return;
+    const attr = currentNode.type.name === 'image-block' ? 'caption' : 'title';
+    const title = drawingTitleWithWidth(String(currentNode.attrs[attr] ?? ''), Math.round(resizeWidth));
+    view.dispatch(view.state.tr.setNodeMarkup(position, undefined, { ...currentNode.attrs, [attr]: title }));
+  };
+  const dismiss = (event: PointerEvent) => {
+    if (selected && !wrapper.contains(event.target as Node)) setSelected(false);
+  };
+  wrapper.addEventListener('pointerdown', event => {
+    if (event.target === handle || handle.contains(event.target as Node)) return;
+    if (event.target === deleteButton || deleteButton.contains(event.target as Node)) return;
+    setSelected(true, event.clientY);
+  });
+  document.addEventListener('pointerdown', dismiss);
+  deleteButton.addEventListener('click', deleteEmbed);
+  handle.addEventListener('pointerdown', onResizeStart);
+  handle.addEventListener('pointermove', onResizeMove);
+  handle.addEventListener('pointerup', onResizeEnd);
+  handle.addEventListener('pointercancel', onResizeEnd);
+  popover.className = 'selarite-drawing-popover';
+  deleteButton.type = 'button';
+  deleteButton.className = 'selarite-drawing-delete';
+  popover.append(deleteButton);
+  handle.className = 'selarite-drawing-resize-handle';
+  wrapper.append(image, handle, popover);
+  refreshLabels();
+  setSelected(false);
   image.alt = String(node.attrs.alt ?? '');
-  image.title = String(node.attrs.title ?? '');
+  image.title = drawingDisplayTitle(drawingTitleForNode(node));
+  if (resizeWidth) updateWidth(resizeWidth);
   if (!drawingId) image.src = src;
   if (drawingId) {
     image.dataset.selariteDrawingId = drawingId;
@@ -255,19 +350,64 @@ function drawingImageNodeView(
     });
     image.addEventListener('click', event => {
       event.preventDefault();
+      setSelected(true);
+    });
+    image.addEventListener('dblclick', event => {
+      event.preventDefault();
       onDrawRef.current({ drawingId, initialScene: null, existing: true, commit: async () => undefined });
     });
+    image.addEventListener('keydown', event => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      onDrawRef.current({ drawingId, initialScene: null, existing: true, commit: async () => undefined });
+    });
+    image.tabIndex = 0;
   }
   return {
-    dom: image,
+    dom: wrapper,
     update: (next: ProseMirrorNode) => {
       if (next.type !== node.type) return false;
+      currentNode = next;
       image.alt = String(next.attrs.alt ?? '');
-      image.title = String(next.attrs.title ?? '');
+      image.title = drawingDisplayTitle(drawingTitleForNode(next));
       if (next.attrs.src !== node.attrs.src) return false;
+      const nextWidth = drawingWidthFromNode(next);
+      if (nextWidth !== resizeWidth && !resizing) {
+        resizeWidth = nextWidth;
+        if (nextWidth) updateWidth(nextWidth);
+        else image.style.removeProperty('width');
+      }
+      refreshLabels();
       return true;
     },
+    stopEvent: (event: Event) => wrapper.contains(event.target as Node),
+    ignoreMutation: (mutation: MutationRecord | { type: 'selection'; target: Node }) => wrapper.contains(mutation.target as Node),
+    destroy: () => {
+      document.removeEventListener('pointerdown', dismiss);
+    },
   };
+}
+
+function drawingWidthFromTitle(title: string): number | null {
+  const match = title.match(/(?:^|\s)selarite-width=(\d+)(?:\s|$)/i);
+  return match ? Math.max(120, Number(match[1])) : null;
+}
+
+function drawingTitleForNode(node: ProseMirrorNode): string {
+  return String(node.attrs[node.type.name === 'image-block' ? 'caption' : 'title'] ?? '');
+}
+
+function drawingWidthFromNode(node: ProseMirrorNode): number | null {
+  return drawingWidthFromTitle(drawingTitleForNode(node));
+}
+
+function drawingDisplayTitle(title: string): string {
+  return title.replace(/(?:^|\s)selarite-width=\d+/gi, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function drawingTitleWithWidth(title: string, width: number): string {
+  const clean = title.replace(/(?:^|\s)selarite-width=\d+/gi, ' ').replace(/\s+/g, ' ').trim();
+  return `${clean}${clean ? ' ' : ''}selarite-width=${width}`;
 }
 
 function beginDrawing(ctx: Ctx, onDraw: (request: DrawingRequest) => void, getMarkdown: () => string | undefined) {
