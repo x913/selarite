@@ -90,7 +90,9 @@ export default function MilkdownEditor({ content, onChange, linkTargets, onOpenL
           spellcheck: 'true',
         },
       })))
-      .use(calloutRemark.plugin)
+      // $remark is a tuple: installing only `.plugin` omits its options
+      // context, so the transformer cannot resolve `selarite-callout-directive`.
+      .use(calloutRemark)
       .use(calloutNode);
     editor.on(listener => listener.markdownUpdated((_ctx, markdown) => onChangeRef.current(markdown)));
 
