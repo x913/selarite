@@ -126,6 +126,7 @@ export async function getRecentNotes(path: string): Promise<RecentNote[]> { retu
 export async function getNoteSummaries(path: string): Promise<NoteSummary[]> { return invoke<NoteSummary[]>('note_summaries', { path }); }
 
 export type TaskBoard = { tasks: Task[]; phases: string[] };
+export type TaskRevision = { id: string; revision: string };
 
 export function getTaskBoard(path: string) {
   return invoke<TaskBoard>('task_board', { path });
@@ -139,8 +140,8 @@ export function addTaskPhase(path: string, name: string) {
   return invoke<void>('add_task_phase', { path, name });
 }
 
-export function deleteTaskPhase(path: string, name: string) {
-  return invoke<void>('delete_task_phase', { path, name });
+export function deleteTaskPhase(path: string, name: string, expectedTasks: TaskRevision[] = []) {
+  return invoke<void>('delete_task_phase', { path, name, expectedTasks });
 }
 
 export async function getLibraryTemplates(path: string): Promise<string[]> {

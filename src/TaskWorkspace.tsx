@@ -4,8 +4,15 @@ import { addTaskPhase, deleteTaskPhase, getTaskBoard, saveTask, type TaskBoard }
 
 const taskLocale = navigator.language.toLowerCase().startsWith('ru') ? 'ru' : 'en';
 export const tasksLabel = taskLocale === 'ru' ? 'Задачи' : 'Tasks';
+export type TaskActionRequest = { kind: 'section' | 'task' | 'deleteSection'; serial: number };
 
-export default function TaskWorkspace({ path, selectedSection, onSectionsChange }: { path: string; selectedSection?: string | null; onSectionsChange?: (sections: string[]) => void }) {
+export default function TaskWorkspace({ path, selectedSection, onSectionsChange, requestAction, onActionConsumed }: {
+  path: string;
+  selectedSection?: string | null;
+  onSectionsChange?: (sections: string[]) => void;
+  requestAction?: TaskActionRequest | null;
+  onActionConsumed?: (serial: number) => void;
+}) {
   const [board, setBoard] = useState<TaskBoard | null>(null);
   const [error, setError] = useState('');
   const request = useRef(0);
@@ -52,14 +59,15 @@ export default function TaskWorkspace({ path, selectedSection, onSectionsChange 
     await addTaskPhase(path, name);
     await refresh();
   };
-  const onDeletePhase = async (name: string) => {
-    await deleteTaskPhase(path, name);
+  const onDeletePhase = async (name: string, expectedTasks: Array<{ id: string; revision: string }>) => {
+    await deleteTaskPhase(path, name, expectedTasks);
     await refresh();
   };
 
   return <section className="task-workspace" aria-label={tasksLabel}>
     {error && <p role="alert">{error}</p>}
     {board && <TaskDashboard tasks={board.tasks} phases={board.phases} locale={taskLocale}
-      selectedSection={selectedSection} onSave={onSave} onAddPhase={onAddPhase} onDeletePhase={onDeletePhase} />}
+      selectedSection={selectedSection} onSave={onSave} onAddPhase={onAddPhase} onDeletePhase={onDeletePhase}
+      requestAction={requestAction} onActionConsumed={onActionConsumed} />}
   </section>;
 }

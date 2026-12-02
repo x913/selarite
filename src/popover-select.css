@@ -1,12 +1,12 @@
 .popover-select { position: relative; min-width: 0; }
-.popover-select-trigger { display: flex; width: 100%; min-width: 0; height: 37px; align-items: center; justify-content: space-between; gap: 7px; border: 1px solid #dce3de; border-radius: 7px; padding: 0 9px; background: #fff; color: #28312d; font: inherit; text-align: left; }
+.popover-select-trigger { display: flex; width: 100%; min-width: 0; height: 30px; align-items: center; justify-content: space-between; gap: 7px; border: 1px solid #dce3de; border-radius: 7px; padding: 0 8px; background: #fff; color: #28312d; font-family: inherit; font-size: 13px; line-height: 1.2; text-align: left; }
 .popover-select-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .popover-select-trigger svg { flex: none; color: #77827c; }
 .popover-select-trigger:hover:not(:disabled), .popover-select-trigger[aria-expanded='true'] { border-color: #aabbb0; background: #f8faf8; }
 .popover-select-trigger:focus-visible { border-color: #69967c; box-shadow: 0 0 0 3px rgba(62, 126, 88, .1); outline: none; }
-.popover-select-menu { position: fixed; z-index: 200; display: flex; min-width: 220px; flex-direction: column; gap: 2px; overflow-y: auto; border: 1px solid #d9e0db; border-radius: 11px; padding: 7px; background: #fff; box-shadow: 0 14px 38px rgba(30, 47, 38, .18); }
-.popover-select-heading { padding: 5px 8px 7px; color: #8a938e; font-size: 11px; font-weight: 550; }
-.popover-select-menu > button { display: flex; width: 100%; min-height: 34px; align-items: center; justify-content: space-between; gap: 10px; border: 0; border-radius: 7px; padding: 0 9px; background: transparent; color: #37413c; font: 12px/1.2 inherit; text-align: left; }
+.popover-select-menu { position: fixed; z-index: 200; display: flex; min-width: 190px; flex-direction: column; gap: 2px; overflow-y: auto; border: 1px solid #d9e0db; border-radius: 8px; padding: 5px; background: #fff; box-shadow: 0 12px 28px rgba(30, 47, 38, .16); }
+.popover-select-heading { padding: 4px 7px 5px; color: #8a938e; font-size: 10px; line-height: 1.2; font-weight: 550; }
+.popover-select-menu > button { display: flex; width: 100%; min-height: 28px; align-items: center; justify-content: space-between; gap: 8px; border: 0; border-radius: 6px; padding: 0 7px; background: transparent; color: #37413c; font-family: inherit; font-size: 12px; line-height: 1.2; font-weight: 400; text-align: left; }
 .popover-select-menu > button:hover { background: #f0f4f1; }
 .popover-select-menu > button.selected { background: #e8f2eb; color: #245f40; font-weight: 650; }
 .popover-select-menu > button svg { flex: none; }

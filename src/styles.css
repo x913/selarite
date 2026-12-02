@@ -48,7 +48,10 @@ button { font: inherit; }
 .sidebar-section-chevron { display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 5px; background: transparent; color: inherit; }
 .sidebar-section-chevron:hover { background: #eff3f0; }
 .sidebar-section-chevron svg.collapsed { transform: rotate(-90deg); }
-.sidebar-section-actions { display: inline-flex; margin-left: auto; }
+.sidebar-section-actions { display: inline-flex; align-items: center; gap: 1px; margin-left: auto; }
+.sidebar-section-actions button { width: 26px; height: 26px; min-width: 26px; padding: 0; border-radius: 5px; }
+.sidebar-section-actions button:hover:not(:disabled) { background: #eff3f0; }
+.sidebar-section-actions button:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(62, 126, 88, .16); }
 .sidebar-section-items { display: flex; flex-direction: column; gap: 2px; }
 .sidebar-section-items .tree-item { padding-left: 28px; }
 .notes-section { min-height: 0; flex: none; }

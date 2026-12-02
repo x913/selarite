@@ -5,11 +5,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{inspect_library_path, MARKER_FILE, SELARITE_DIRECTORY};
+
+#[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
+pub struct TaskStage {
+    pub title: String,
+    #[serde(default)]
+    pub done: bool,
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct TaskDraft {
@@ -18,6 +26,15 @@ pub(super) struct TaskDraft {
     pub status: String,
     pub tags: Vec<String>,
     pub dependencies: Vec<String>,
+    /// Ordered per-task checklist. Missing in legacy Markdown means no stages.
+    #[serde(default)]
+    pub stages: Vec<TaskStage>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct TaskRevision {
+    pub id: String,
+    pub revision: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -110,8 +127,99 @@ fn phases(dir: &Path) -> Result<Vec<String>, String> {
         .map_err(|error| format!("Could not read task phases: {error}"))
 }
 
+#[derive(Deserialize, Serialize)]
+struct DeleteManifest {
+    phases_before: String,
+    files_before: BTreeMap<String, String>,
+    #[serde(default)]
+    completed: bool,
+}
+
+fn valid_task_filename(name: &str) -> bool {
+    name.strip_suffix(".md").and_then(parse_id).is_some()
+}
+
+fn valid_manifest_filename(name: &str) -> bool {
+    name.starts_with(".delete-") && name.ends_with(".json")
+}
+
+fn validate_manifest(manifest: &DeleteManifest) -> Result<(), String> {
+    let phases: Vec<String> = serde_json::from_str(&manifest.phases_before)
+        .map_err(|_| "Invalid task transaction journal.".to_owned())?;
+    if phases.iter().any(|phase| phase.contains('\0')) {
+        return Err("Invalid task transaction journal.".into());
+    }
+    for (name, content) in &manifest.files_before {
+        if !valid_task_filename(name) || content.contains('\0') {
+            return Err("Invalid task transaction journal.".into());
+        }
+        read_markdown(content).map_err(|_| "Invalid task transaction journal.".to_owned())?;
+    }
+    Ok(())
+}
+
+fn restore_manifest(dir: &Path, manifest: &DeleteManifest) -> Result<(), String> {
+    validate_manifest(manifest)?;
+    if let Ok(metadata) = fs::symlink_metadata(dir.join("phases.json")) {
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err("Expected a regular phases file.".into());
+        }
+    }
+    write_atomic(&dir.join("phases.json"), &manifest.phases_before)?;
+    for (name, content) in &manifest.files_before {
+        let path = dir.join(name);
+        if let Ok(metadata) = fs::symlink_metadata(&path) {
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(format!(
+                    "Expected a regular task file at {}.",
+                    path.display()
+                ));
+            }
+        }
+        write_atomic(&path, content)?;
+    }
+    Ok(())
+}
+
+/// Recover a journal left by a crashed section deletion. Journals are accepted
+/// only from the task directory and only for valid task filenames; this keeps
+/// Git-provided files from turning recovery into an arbitrary file operation.
+fn recover_transactions(dir: &Path) -> Result<(), String> {
+    for entry in fs::read_dir(dir).map_err(io_error)? {
+        let path = entry.map_err(io_error)?.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !valid_manifest_filename(name) {
+            continue;
+        }
+        if !regular_file(&path)? {
+            return Err(format!(
+                "Expected a regular transaction journal at {}.",
+                path.display()
+            ));
+        }
+        let source = fs::read_to_string(&path).map_err(io_error)?;
+        let manifest: DeleteManifest = serde_json::from_str(&source)
+            .map_err(|_| "Invalid task transaction journal.".to_owned())?;
+        validate_manifest(&manifest)?;
+        if !manifest.completed {
+            restore_manifest(dir, &manifest)?;
+        }
+        // The state is already recovered/committed at this point. A failed
+        // journal cleanup must not make a valid board unreadable; the marker
+        // can be retried on the next locked operation.
+        let _ = fs::remove_file(&path);
+    }
+    Ok(())
+}
+
 fn visible_phases(phases: &[String]) -> Vec<String> {
-    phases.iter().filter(|phase| !phase.is_empty()).cloned().collect()
+    phases
+        .iter()
+        .filter(|phase| !phase.is_empty())
+        .cloned()
+        .collect()
 }
 
 fn read_markdown(content: &str) -> Result<(Header, &str), String> {
@@ -180,9 +288,14 @@ fn read_board(dir: &Path) -> Result<TaskBoard, String> {
 
 pub(super) fn board(root: &Path) -> Result<TaskBoard, String> {
     let marker = library_marker(root)?;
-    marker.lock_shared().map_err(io_error)?;
+    // Reads also take the library lock because they may recover a journal left
+    // by an interrupted multi-file delete before exposing the board.
+    marker.lock().map_err(io_error)?;
     match directory(root, false)? {
-        Some(dir) => read_board(&dir),
+        Some(dir) => {
+            recover_transactions(&dir)?;
+            read_board(&dir)
+        }
         None => Ok(TaskBoard {
             tasks: Vec::new(),
             phases: Vec::new(),
@@ -198,6 +311,7 @@ pub(super) fn add_phase(root: &Path, name: &str) -> Result<(), String> {
     let marker = library_marker(root)?;
     marker.lock().map_err(io_error)?;
     let dir = directory(root, true)?.ok_or("Missing tasks directory.")?;
+    recover_transactions(&dir)?;
     let mut phases = phases(&dir)?;
     if phases
         .iter()
@@ -213,7 +327,16 @@ pub(super) fn add_phase(root: &Path, name: &str) -> Result<(), String> {
     )
 }
 
+#[allow(dead_code)]
 pub(super) fn delete_phase(root: &Path, name: &str) -> Result<(), String> {
+    delete_phase_with_expected(root, name, &[])
+}
+
+pub(super) fn delete_phase_with_expected(
+    root: &Path,
+    name: &str,
+    expected_tasks: &[TaskRevision],
+) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("Enter a section name.".into());
@@ -221,20 +344,133 @@ pub(super) fn delete_phase(root: &Path, name: &str) -> Result<(), String> {
     let marker = library_marker(root)?;
     marker.lock().map_err(io_error)?;
     let dir = directory(root, false)?.ok_or("This library has no task sections.")?;
+    recover_transactions(&dir)?;
     let mut phase_names = phases(&dir)?;
     let index = phase_names
         .iter()
         .position(|phase| phase == name)
         .ok_or("This section no longer exists.")?;
     let board = read_board(&dir)?;
-    if board.tasks.iter().any(|task| task.draft.phase == name) {
-        return Err("A section can be deleted only after its tasks are moved or removed.".into());
+    let section_tasks = board
+        .tasks
+        .iter()
+        .filter(|task| task.draft.phase == name)
+        .collect::<Vec<_>>();
+    let mut expected = expected_tasks
+        .iter()
+        .map(|task| (task.id.as_str(), task.revision.as_str()))
+        .collect::<Vec<_>>();
+    expected.sort_unstable();
+    let mut actual = section_tasks
+        .iter()
+        .map(|task| (task.id.as_str(), task.revision.as_str()))
+        .collect::<Vec<_>>();
+    actual.sort_unstable();
+    if expected != actual {
+        return Err(
+            "This section changed. Refresh it and confirm deletion again before continuing.".into(),
+        );
+    }
+
+    let deleted_ids = section_tasks
+        .iter()
+        .map(|task| task.id.as_str())
+        .collect::<HashSet<_>>();
+    let mut files_before = BTreeMap::new();
+    let mut dependency_updates = BTreeMap::new();
+    for task in &board.tasks {
+        if task.draft.phase == name
+            || task
+                .draft
+                .dependencies
+                .iter()
+                .any(|dependency| deleted_ids.contains(dependency.as_str()))
+        {
+            let filename = format!("{}.md", task.id);
+            let path = dir.join(&filename);
+            if !regular_file(&path)? {
+                return Err(format!(
+                    "Expected a regular task file at {}.",
+                    path.display()
+                ));
+            }
+            let source = fs::read_to_string(&path).map_err(io_error)?;
+            files_before.insert(filename, source.clone());
+            if task.draft.phase != name {
+                let (mut header, body) = read_markdown(&source)?;
+                let original_len = header.draft.dependencies.len();
+                header
+                    .draft
+                    .dependencies
+                    .retain(|dependency| !deleted_ids.contains(dependency.as_str()));
+                if header.draft.dependencies.len() != original_len {
+                    let fields = toml::to_string_pretty(&header)
+                        .map_err(|error| format!("Could not encode task: {error}"))?;
+                    dependency_updates.insert(
+                        format!("{}.md", task.id),
+                        format!("+++\n{fields}+++\n{body}"),
+                    );
+                }
+            }
+        }
     }
     phase_names[index].clear();
-    write_atomic(
-        &dir.join("phases.json"),
-        &serde_json::to_string_pretty(&phase_names).map_err(|e| e.to_string())?,
-    )
+    let phases_before = serde_json::to_string_pretty(&phases(&dir)?).map_err(|e| e.to_string())?;
+    let manifest_path = dir.join(format!(".delete-{}.json", Uuid::new_v4()));
+    let mut manifest = DeleteManifest {
+        phases_before,
+        files_before,
+        completed: false,
+    };
+    let journal = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+    // Nothing has been changed before this journal is durably installed.
+    write_atomic(&manifest_path, &journal)?;
+
+    let commit = (|| {
+        for (filename, content) in &dependency_updates {
+            write_atomic(&dir.join(filename), content)?;
+        }
+        write_atomic(
+            &dir.join("phases.json"),
+            &serde_json::to_string_pretty(&phase_names).map_err(|e| e.to_string())?,
+        )?;
+        for task in &section_tasks {
+            let path = dir.join(format!("{}.md", task.id));
+            if fs::symlink_metadata(&path)
+                .map_err(io_error)?
+                .file_type()
+                .is_symlink()
+            {
+                return Err(format!(
+                    "Expected a regular task file at {}.",
+                    path.display()
+                ));
+            }
+            fs::remove_file(path).map_err(io_error)?;
+        }
+        manifest.completed = true;
+        write_atomic(
+            &manifest_path,
+            &serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?,
+        )?;
+        Ok(())
+    })();
+    match commit {
+        Ok(()) => {
+            // The completed journal is intentionally removed only after all
+            // files are committed. If unlink fails, the next locked read will
+            // clean it up without rolling back a completed user action.
+            let _ = fs::remove_file(&manifest_path);
+            Ok(())
+        }
+        Err(error) => {
+            if let Err(recovery_error) = restore_manifest(&dir, &manifest) {
+                return Err(format!("{error} Recovery also failed: {recovery_error}"));
+            }
+            let _ = fs::remove_file(&manifest_path);
+            Err(error)
+        }
+    }
 }
 
 fn validate_fields(draft: &TaskDraft, phases: &[String]) -> Result<(), String> {
@@ -249,6 +485,13 @@ fn validate_fields(draft: &TaskDraft, phases: &[String]) -> Result<(), String> {
         "discussion" | "planned" | "active" | "done"
     ) {
         return Err(format!("Unknown task status: {}", draft.status));
+    }
+    if draft
+        .stages
+        .iter()
+        .any(|stage| stage.title.trim().is_empty())
+    {
+        return Err("Stage titles cannot be empty.".into());
     }
     Ok(())
 }
@@ -281,6 +524,7 @@ pub(super) fn save(
     let marker = library_marker(root)?;
     marker.lock().map_err(io_error)?;
     let dir = directory(root, false)?.ok_or("Create a section first.")?;
+    recover_transactions(&dir)?;
     let stored_phases = phases(&dir)?;
     let board = read_board(&dir)?;
     draft.title = draft.title.trim().to_owned();
@@ -294,6 +538,14 @@ pub(super) fn save(
         .collect();
     seen.clear();
     draft.dependencies.retain(|id| seen.insert(id.clone()));
+    draft.stages = draft
+        .stages
+        .into_iter()
+        .map(|mut stage| {
+            stage.title = stage.title.trim().to_owned();
+            stage
+        })
+        .collect();
     let (id, extra, body) = if let Some(id) = id {
         let current = board
             .tasks
@@ -376,8 +628,16 @@ pub(super) fn add_task_phase(path: String, name: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub(super) fn delete_task_phase(path: String, name: String) -> Result<(), String> {
-    delete_phase(task_root(&path)?, &name)
+pub(super) fn delete_task_phase(
+    path: String,
+    name: String,
+    expected_tasks: Option<Vec<TaskRevision>>,
+) -> Result<(), String> {
+    delete_phase_with_expected(
+        task_root(&path)?,
+        &name,
+        expected_tasks.as_deref().unwrap_or_default(),
+    )
 }
 
 #[cfg(test)]
@@ -406,6 +666,7 @@ mod tests {
             status: "planned".into(),
             tags: vec![" #NPC ".into(), "npc".into()],
             dependencies: vec![],
+            stages: vec![],
         }
     }
 
@@ -474,7 +735,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_sections_can_be_deleted_but_non_empty_sections_cannot() {
+    fn deleting_a_section_cascades_only_its_tasks_and_preserves_ids() {
         let lib = Library::new();
         add_phase(&lib.0, "Начало").unwrap();
         add_phase(&lib.0, "Середина").unwrap();
@@ -483,15 +744,119 @@ mod tests {
         middle.phase = "Середина".into();
         let task = save(&lib.0, middle, None, None).unwrap();
         assert_eq!(task.id, "P1-01");
+        let mut dependent = draft("Зависимая");
+        dependent.phase = "Конец".into();
+        dependent.dependencies.push(task.id.clone());
+        let dependent = save(&lib.0, dependent, None, None).unwrap();
         assert!(delete_phase(&lib.0, "Середина").is_err());
+        delete_phase_with_expected(
+            &lib.0,
+            "Середина",
+            &[TaskRevision {
+                id: task.id.clone(),
+                revision: task.revision.clone(),
+            }],
+        )
+        .unwrap();
+        assert!(!lib
+            .0
+            .join(SELARITE_DIRECTORY)
+            .join("tasks/P1-01.md")
+            .exists());
+        let dependent_after = board(&lib.0)
+            .unwrap()
+            .tasks
+            .into_iter()
+            .find(|candidate| candidate.id == dependent.id)
+            .unwrap();
+        assert!(dependent_after.draft.dependencies.is_empty());
         delete_phase(&lib.0, "Начало").unwrap();
-        assert_eq!(board(&lib.0).unwrap().phases, vec!["Середина", "Конец"]);
+        assert_eq!(board(&lib.0).unwrap().phases, vec!["Конец"]);
         add_phase(&lib.0, "Новый раздел").unwrap();
         let mut next = draft("Следующая работа");
         next.phase = "Новый раздел".into();
         let created = save(&lib.0, next, None, None).unwrap();
         assert_eq!(created.id, "P3-01");
-        assert!(lib.0.join(SELARITE_DIRECTORY).join("tasks/P1-01.md").is_file());
+        assert!(!lib
+            .0
+            .join(SELARITE_DIRECTORY)
+            .join("tasks/P1-01.md")
+            .exists());
+    }
+
+    #[test]
+    fn old_tasks_get_empty_stages_and_new_stages_keep_order() {
+        let lib = Library::new();
+        add_phase(&lib.0, "Начало").unwrap();
+        let mut first = draft("Legacy");
+        let task = save(&lib.0, first.clone(), None, None).unwrap();
+        let path = directory(&lib.0, false).unwrap().unwrap().join("P0-01.md");
+        let source = fs::read_to_string(&path)
+            .unwrap()
+            .replace("dependencies = []\n", "dependencies = []\n");
+        fs::write(&path, source.replace("stages = []\n", "")).unwrap();
+        assert!(board(&lib.0).unwrap().tasks[0].draft.stages.is_empty());
+        first.stages = vec![
+            TaskStage {
+                title: "Read".into(),
+                done: false,
+            },
+            TaskStage {
+                title: "Apply".into(),
+                done: true,
+            },
+        ];
+        let updated = board(&lib.0).unwrap().tasks.into_iter().next().unwrap();
+        let saved = save(&lib.0, first, Some(&task.id), Some(&updated.revision)).unwrap();
+        assert_eq!(saved.draft.stages[0].title, "Read");
+        assert!(saved.draft.stages[1].done);
+    }
+
+    #[test]
+    fn incomplete_delete_journal_is_recovered_before_reading() {
+        let lib = Library::new();
+        add_phase(&lib.0, "Начало").unwrap();
+        let task = save(&lib.0, draft("Keep me"), None, None).unwrap();
+        let dir = directory(&lib.0, false).unwrap().unwrap();
+        let task_path = dir.join(format!("{}.md", task.id));
+        let task_source = fs::read_to_string(&task_path).unwrap();
+        let manifest = DeleteManifest {
+            phases_before: serde_json::to_string(&vec!["Начало"]).unwrap(),
+            files_before: BTreeMap::from([(format!("{}.md", task.id), task_source)]),
+            completed: false,
+        };
+        write_atomic(
+            &dir.join(".delete-crash.json"),
+            &serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        fs::write(dir.join("phases.json"), "[]").unwrap();
+        fs::remove_file(task_path).unwrap();
+        let board = board(&lib.0).unwrap();
+        assert_eq!(board.phases, vec!["Начало"]);
+        assert_eq!(board.tasks.len(), 1);
+        assert!(!dir.join(".delete-crash.json").exists());
+    }
+
+    #[test]
+    fn deletion_rejects_a_stale_expected_task_snapshot() {
+        let lib = Library::new();
+        add_phase(&lib.0, "Начало").unwrap();
+        let task = save(&lib.0, draft("Concurrent"), None, None).unwrap();
+        assert!(delete_phase_with_expected(
+            &lib.0,
+            "Начало",
+            &[TaskRevision {
+                id: task.id.clone(),
+                revision: "stale".into(),
+            }],
+        )
+        .is_err());
+        assert!(lib
+            .0
+            .join(SELARITE_DIRECTORY)
+            .join("tasks/P0-01.md")
+            .exists());
     }
 
     #[cfg(unix)]

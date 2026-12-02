@@ -17,7 +17,7 @@ export default function PopoverSelect({ value, options, placeholder, heading, ar
     const anchor = rootRef.current?.getBoundingClientRect();
     if (!anchor) return;
     const width = Math.min(menuWidth ?? Math.max(anchor.width, 220), window.innerWidth - 16);
-    const estimatedHeight = Math.min(330, 16 + options.length * 36 + (heading ? 31 : 0));
+    const estimatedHeight = Math.min(300, 12 + options.length * 30 + (heading ? 25 : 0));
     const spaceAbove = anchor.top - 8;
     const spaceBelow = window.innerHeight - anchor.bottom - 8;
     let above = placement === 'top';
@@ -57,7 +57,7 @@ export default function PopoverSelect({ value, options, placeholder, heading, ar
     if (event.key === 'Escape') { event.preventDefault(); setOpen(false); rootRef.current?.querySelector<HTMLButtonElement>('.popover-select-trigger')?.focus(); }
   };
   return <div className={`popover-select ${actionMenu ? 'popover-action-menu' : ''} ${className}`} ref={rootRef}>
-    <button className="popover-select-trigger" type="button" aria-label={ariaLabel} aria-expanded={open} disabled={disabled} onClick={() => setOpen(current => !current)}>{button}</button>
+    <button className="popover-select-trigger" type="button" aria-label={ariaLabel} title={ariaLabel} aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => setOpen(current => !current)}>{button}</button>
     {open && createPortal(<div className="popover-select-menu" ref={menuRef} role="menu" style={menuStyle} onKeyDown={moveFocus}>{heading && <div className="popover-select-heading">{heading}</div>}{options.map(option => <button className={option.value === value ? 'selected' : ''} type="button" role={actionMenu ? 'menuitem' : 'menuitemradio'} {...(!actionMenu && { 'aria-checked': option.value === value })} key={option.value} onClick={() => { onChange(option.value); setOpen(false); }}><span>{option.label}</span>{!actionMenu && option.value === value && <Check size={15} />}</button>)}</div>, rootRef.current?.closest('dialog') ?? document.body)}
   </div>;
 }

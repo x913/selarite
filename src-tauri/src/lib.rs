@@ -2744,6 +2744,9 @@ pub mod mcp {
         /// IDs of tasks that this task depends on.
         #[serde(default)]
         pub dependencies: Vec<String>,
+        /// Ordered checklist stages belonging to this task.
+        #[serde(default)]
+        pub stages: Vec<tasks::TaskStage>,
     }
 
     #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -2760,6 +2763,8 @@ pub mod mcp {
         pub tags: Option<Vec<String>>,
         /// Replacement list of prerequisite IDs. Omit to keep current dependencies.
         pub dependencies: Option<Vec<String>>,
+        /// Replacement ordered checklist. Omit to keep the current stages.
+        pub stages: Option<Vec<tasks::TaskStage>>,
     }
 
     #[derive(Clone)]
@@ -2830,6 +2835,7 @@ pub mod mcp {
                 status: params.status.unwrap_or_else(|| "planned".to_owned()),
                 tags: params.tags,
                 dependencies: params.dependencies,
+                stages: params.stages,
             };
             Self::tool_result(tasks::save(&self.library_root, draft, None, None))
         }
@@ -2859,6 +2865,9 @@ pub mod mcp {
                 }
                 if let Some(dependencies) = params.dependencies {
                     draft.dependencies = dependencies;
+                }
+                if let Some(stages) = params.stages {
+                    draft.stages = stages;
                 }
                 tasks::save(
                     &self.library_root,
@@ -3065,6 +3074,10 @@ pub mod mcp {
                     status: None,
                     tags: vec!["simulation".into()],
                     dependencies: Vec::new(),
+                    stages: vec![tasks::TaskStage {
+                        title: "Implement".into(),
+                        done: false,
+                    }],
                 })))
                 .unwrap();
             let patch = json!({
@@ -3075,6 +3088,10 @@ pub mod mcp {
             let updated: Value = serde_json::from_str(&update()).unwrap();
             assert_eq!(updated["status"], "done");
             assert_eq!(updated["tags"], json!(["simulation"]));
+            assert_eq!(
+                updated["stages"],
+                json!([{ "title": "Implement", "done": false }])
+            );
             assert_eq!(updated["title"], created["title"]);
             let stale: Value = serde_json::from_str(&update()).unwrap();
             assert!(stale["error"].is_string());
