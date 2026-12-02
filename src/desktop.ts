@@ -31,6 +31,14 @@ export type LibraryEntry = {
   kind: 'folder' | 'note' | 'task';
   children: LibraryEntry[];
 };
+export type TaskCodeSearchResult = {
+  documentPath: string;
+  itemId: string;
+  sectionId: string;
+  code: string;
+  title: string;
+  documentTitle: string;
+};
 export type RecentNote = { path: string; name: string };
 
 export type NoteMetadata = {
@@ -174,6 +182,15 @@ export async function deleteFolder(path: string, folderPath: string): Promise<vo
 export async function createFolder(path: string, parentPath: string, name: string): Promise<string> { return invoke<string>('create_folder', { path, parentPath, name }); }
 export async function revealInFinder(path: string, entryPath: string): Promise<void> { return invoke<void>('reveal_in_finder', { path, entryPath }); }
 export async function openTaskCommit(url: string): Promise<void> { return invoke<void>('open_task_commit', { url }); }
+export async function getFolderTaskPrefix(path: string, folderPath: string): Promise<{ prefix: string | null; effectivePrefix: string }> {
+  return invoke('get_folder_task_prefix', { path, folderPath });
+}
+export async function setFolderTaskPrefix(path: string, folderPath: string, prefix: string): Promise<{ prefix: string | null; effectivePrefix: string }> {
+  return invoke('set_folder_task_prefix', { path, folderPath, prefix });
+}
+export async function findTaskItemsByCode(path: string, code: string): Promise<TaskCodeSearchResult[]> {
+  return invoke('find_task_items_by_code', { path, code });
+}
 
 export async function getLibraryTags(path: string): Promise<string[]> { return invoke<string[]>('library_tags', { path }); }
 export async function createLibraryTag(path: string, name: string): Promise<string[]> { return invoke<string[]>('create_library_tag', { path, name }); }

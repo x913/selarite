@@ -11,6 +11,9 @@ use uuid::Uuid;
 
 use super::{inspect_library_path, MARKER_FILE, SELARITE_DIRECTORY};
 
+const TASK_PREFIX_MARKER: &str = ".selarite-task-prefix";
+const TASK_CODES_FILE: &str = "task-codes.json";
+
 fn io_error(error: std::io::Error) -> String {
     format!("Could not access task files: {error}")
 }
@@ -50,6 +53,242 @@ fn revision(content: &str) -> String {
     format!("{:x}", Sha256::digest(content.as_bytes()))
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderTaskPrefix {
+    pub prefix: Option<String>,
+    pub effective_prefix: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskCodeState {
+    #[serde(default)]
+    next_sections: BTreeMap<String, u64>,
+    #[serde(default)]
+    next_items: BTreeMap<String, u64>,
+}
+
+fn selarite_directory(root: &Path, create: bool) -> Result<PathBuf, String> {
+    let path = root.join(SELARITE_DIRECTORY);
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound && create => {
+            fs::create_dir(&path).map_err(io_error)?;
+            fs::symlink_metadata(&path).map_err(io_error)?
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Err("Missing .selarite directory.".into());
+        }
+        Err(error) => return Err(io_error(error)),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("The .selarite path must be a real directory.".into());
+    }
+    Ok(path)
+}
+
+fn task_codes_path(root: &Path) -> Result<PathBuf, String> {
+    Ok(selarite_directory(root, false)?.join(TASK_CODES_FILE))
+}
+
+fn load_code_state(root: &Path) -> Result<TaskCodeState, String> {
+    let directory = root.join(SELARITE_DIRECTORY);
+    if matches!(fs::symlink_metadata(&directory), Err(error) if error.kind() == ErrorKind::NotFound) {
+        return Ok(TaskCodeState::default());
+    }
+    let path = task_codes_path(root)?;
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(TaskCodeState::default()),
+        Err(error) => return Err(io_error(error)),
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err("The task code ledger must be a regular file.".into());
+        }
+        Ok(_) => {}
+    }
+    serde_json::from_str(&fs::read_to_string(path).map_err(io_error)?)
+        .map_err(|error| format!("Could not read task code state: {error}"))
+}
+
+fn save_code_state(root: &Path, state: &TaskCodeState) -> Result<(), String> {
+    let directory = selarite_directory(root, true)?;
+    let data = serde_json::to_string_pretty(state).map_err(|error| error.to_string())?;
+    write_atomic(&directory.join(TASK_CODES_FILE), &data)
+}
+
+fn normalize_prefix(value: &str) -> Result<String, String> {
+    let value = value.trim().to_ascii_uppercase();
+    if value.is_empty() { return Err("Task prefix cannot be empty.".into()); }
+    if value == "P" || value.len() > 12 || !value.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return Err("Task prefix must contain only letters and cannot be the default P prefix.".into());
+    }
+    Ok(value)
+}
+
+fn checked_folder(root: &Path, folder: &str) -> Result<PathBuf, String> {
+    let relative = if folder.trim().is_empty() { PathBuf::new() } else { PathBuf::from(folder) };
+    if relative.components().any(|component| !matches!(component, std::path::Component::Normal(_))) {
+        return Err("The task folder must stay inside the library.".into());
+    }
+    let path = checked_task_path(root, &relative)?;
+    if !path.is_dir() { return Err("The selected task folder no longer exists.".into()); }
+    Ok(path)
+}
+
+fn direct_folder_prefix(folder: &Path) -> Result<Option<String>, String> {
+    let path = folder.join(TASK_PREFIX_MARKER);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(format!("Task prefix marker cannot be a symbolic link: {}", path.display()));
+        }
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(format!("Task prefix marker must be a regular file: {}", path.display()));
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io_error(error)),
+        _ => {}
+    }
+    let value = fs::read_to_string(path).map_err(io_error)?;
+    Ok(Some(normalize_prefix(&value)?))
+}
+
+fn effective_prefix(root: &Path, folder: &Path) -> Result<(Option<String>, String), String> {
+    let mut current = folder.to_owned();
+    loop {
+        if let Some(prefix) = direct_folder_prefix(&current)? {
+            return Ok((if current == folder { Some(prefix.clone()) } else { None }, prefix));
+        }
+        if current == root { break; }
+        let Some(parent) = current.parent() else { break; };
+        current = parent.to_owned();
+    }
+    Ok((None, "P".into()))
+}
+
+pub(super) fn get_task_prefix(root: &Path, folder: &str) -> Result<FolderTaskPrefix, String> {
+    let folder = checked_folder(root, folder)?;
+    let (prefix, effective_prefix) = effective_prefix(root, &folder)?;
+    Ok(FolderTaskPrefix { prefix, effective_prefix })
+}
+
+fn marker_write(path: &Path, value: &str) -> Result<(), String> {
+    if let Ok(metadata) = fs::symlink_metadata(path.join(TASK_PREFIX_MARKER)) {
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(format!(
+                "Task prefix marker must be a regular file: {}",
+                path.join(TASK_PREFIX_MARKER).display()
+            ));
+        }
+    }
+    write_atomic(&path.join(TASK_PREFIX_MARKER), value)
+}
+
+fn task_files_under(current: &Path, output: &mut Vec<PathBuf>) -> Result<(), String> {
+    for entry in fs::read_dir(current).map_err(io_error)? {
+        let entry = entry.map_err(io_error)?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".git" || name == SELARITE_DIRECTORY || name == MARKER_FILE || name == TASK_PREFIX_MARKER { continue; }
+        let kind = entry.file_type().map_err(io_error)?;
+        if kind.is_dir() {
+            // A nested project owns its own namespace; do not recode it while
+            // migrating an ancestor. Empty nested projects are still visited
+            // by marker validation, but their documents are not included.
+            if path != current && direct_folder_prefix(&path)?.is_some() { continue; }
+            task_files_under(&path, output)?;
+        }
+        else if kind.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md")) { output.push(path); }
+    }
+    Ok(())
+}
+
+struct PrefixChangePlan {
+    state: TaskCodeState,
+    documents: Vec<(PathBuf, String)>,
+}
+
+fn plan_prefix_change(root: &Path, folder: &Path, prefix: &str) -> Result<PrefixChangePlan, String> {
+    let mut files = Vec::new();
+    task_files_under(folder, &mut files)?;
+    files.sort();
+    let mut state = load_code_state(root)?;
+    let mut plans = Vec::new();
+    for file in files {
+        let source = fs::read_to_string(&file).map_err(io_error)?;
+        let (mut header, body) = match task_body_and_header(&source) {
+            Ok(value) => value,
+            Err(error) if is_task_document_candidate_source(&source) => return Err(error),
+            Err(_) => continue,
+        };
+        normalize_task_document(&mut header, false)?;
+        let changed = canonicalize_project_header(&mut header, prefix, &mut state)?;
+        if changed {
+            let rendered = render_task_document(&header, body)?;
+            plans.push((file, rendered));
+        }
+    }
+    let _ = root;
+    Ok(PrefixChangePlan { state, documents: plans })
+}
+
+fn validate_prefix_markers(
+    root: &Path,
+    current: &Path,
+    target: &Path,
+    prefix: &str,
+) -> Result<(), String> {
+    if let Some(existing) = direct_folder_prefix(current)? {
+        if current != target && existing.eq_ignore_ascii_case(prefix) {
+            return Err(format!(
+                "Task prefix {prefix} is already configured for another project."
+            ));
+        }
+    }
+    for entry in fs::read_dir(current).map_err(io_error)? {
+        let entry = entry.map_err(io_error)?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".git" || name == SELARITE_DIRECTORY || name == MARKER_FILE {
+            continue;
+        }
+        let kind = entry.file_type().map_err(io_error)?;
+        if kind.is_dir() {
+            validate_prefix_markers(root, &path, target, prefix)?;
+        } else if kind.is_symlink() && path.file_name().is_some_and(|name| name == TASK_PREFIX_MARKER) {
+            return Err(format!("Task prefix marker cannot be a symbolic link: {}", path.display()));
+        }
+    }
+    let _ = root;
+    Ok(())
+}
+
+pub(super) fn set_task_prefix(root: &Path, folder: &str, prefix: &str) -> Result<FolderTaskPrefix, String> {
+    let _marker = with_task_lock(root)?;
+    let folder_path = checked_folder(root, folder)?;
+    let prefix = prefix.trim();
+    if prefix.is_empty() {
+        let marker = folder_path.join(TASK_PREFIX_MARKER);
+        let _ = direct_folder_prefix(&folder_path)?;
+        let inherited = if folder_path == root {
+            "P".to_owned()
+        } else {
+            effective_prefix(root, folder_path.parent().unwrap_or(root))?.1
+        };
+        let plan = plan_prefix_change(root, &folder_path, &inherited)?;
+        save_code_state(root, &plan.state)?;
+        if marker.exists() { fs::remove_file(marker).map_err(io_error)?; }
+        for (file, rendered) in plan.documents { write_atomic(&file, &rendered)?; }
+    } else {
+        let prefix = normalize_prefix(prefix)?;
+        validate_prefix_markers(root, root, &folder_path, &prefix)?;
+        let plan = plan_prefix_change(root, &folder_path, &prefix)?;
+        save_code_state(root, &plan.state)?;
+        marker_write(&folder_path, &prefix)?;
+        for (file, rendered) in plan.documents { write_atomic(&file, &rendered)?; }
+    }
+    get_task_prefix(root, folder)
+}
+
 // Unified task documents
 // ---------------------------------------------------------------------------
 //
@@ -83,6 +322,8 @@ pub struct TaskItem {
     /// receive one on their next mutation; it is retained across deletes.
     #[serde(default)]
     pub code: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
     #[serde(default = "default_task_priority")]
     pub priority: String,
     /// External repository commit links, newest first.
@@ -107,6 +348,7 @@ impl Default for TaskItem {
             tags: Vec::new(),
             prerequisites: Vec::new(),
             code: String::new(),
+            aliases: Vec::new(),
             priority: default_task_priority(),
             commits: Vec::new(),
         }
@@ -135,8 +377,19 @@ struct TaskFileHeader {
     title: String,
     #[serde(default)]
     sections: Vec<TaskSection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_code_state: Option<DefaultCodeState>,
     #[serde(flatten)]
     extra: BTreeMap<String, toml::Value>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DefaultCodeState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_section: Option<u64>,
+    #[serde(default)]
+    next_items: BTreeMap<String, u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -159,6 +412,17 @@ pub struct TaskDocumentSummary {
     pub revision: String,
     pub section_count: usize,
     pub item_count: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskItemCodeMatch {
+    pub document_path: String,
+    pub item_id: String,
+    pub section_id: String,
+    pub code: String,
+    pub title: String,
+    pub document_title: String,
 }
 
 fn task_relative_path(value: &str) -> Result<PathBuf, String> {
@@ -300,6 +564,10 @@ fn normalize_task_item(item: &mut TaskItem) -> Result<(), String> {
     seen.clear();
     item.prerequisites
         .retain(|id| !id.is_empty() && seen.insert(id.clone()));
+    let mut aliases = HashSet::new();
+    item.aliases = item.aliases.drain(..).map(|alias| alias.trim().to_owned())
+        .filter(|alias| !alias.is_empty() && aliases.insert(alias.to_ascii_uppercase()))
+        .collect();
     let mut commit_urls = HashSet::new();
     let mut commits = Vec::with_capacity(item.commits.len());
     for mut commit in item.commits.drain(..) {
@@ -485,20 +753,52 @@ fn canonical_public_code(section_code: &str, serial: u64) -> String {
     format!("{section_code}-{serial:03}")
 }
 
-fn public_codes_match(left: &str, right: &str) -> bool {
-    let Some((section, _)) = right.split_once('-') else {
+fn valid_public_code(value: &str) -> Option<(String, u64)> {
+    let (section, serial) = value.trim().split_once('-')?;
+    if section.is_empty()
+        || !section.bytes().enumerate().all(|(index, byte)| {
+            byte.is_ascii_alphabetic() || (index > 0 && byte.is_ascii_digit())
+        })
+    {
+        return None;
+    }
+    let serial = serial.parse::<u64>().ok().filter(|serial| *serial > 0)?;
+    Some((section.to_ascii_uppercase(), serial))
+}
+
+fn codes_equal(left: &str, right: &str) -> bool {
+    match (valid_public_code(left), valid_public_code(right)) {
+        (Some((left_section, left_serial)), Some((right_section, right_serial))) => {
+            left_section == right_section && left_serial == right_serial
+        }
+        _ => false,
+    }
+}
+
+/// Match a complete current code or an explicit historic alias. Project
+/// prefixes are part of the identity: RC32-001 must never resolve ZZ32-001.
+fn task_code_matches(query: &str, item: &TaskItem, _section: &TaskSection, allow_id: bool) -> bool {
+    let query = query.trim();
+    if query.is_empty() {
         return false;
-    };
-    public_code_serial(left, section) == public_code_serial(right, section)
-        && public_code_serial(left, section).is_some()
+    }
+    (allow_id && item.id.eq_ignore_ascii_case(query))
+        || codes_equal(query, &item.code)
+        || item.aliases.iter().any(|alias| codes_equal(query, alias))
 }
 
 fn assign_missing_codes(header: &mut TaskFileHeader) {
     let mut section_numbers = HashSet::new();
-    let mut next_section = 1usize;
+    let mut next_section = header.default_code_state.as_ref().and_then(|state| state.next_section).unwrap_or(1) as usize;
     for (index, section) in header.sections.iter_mut().enumerate() {
-        let candidate = section_number(section, index);
-        let number = if section_numbers.insert(candidate) {
+        let candidate = if !section.code.is_empty()
+            || (header.default_code_state.is_none() && !section.id.is_empty())
+        {
+            section_number(section, index)
+        } else {
+            0
+        };
+        let number = if candidate > 0 && section_numbers.insert(candidate) {
             candidate
         } else {
             while section_numbers.contains(&next_section) {
@@ -512,6 +812,10 @@ fn assign_missing_codes(header: &mut TaskFileHeader) {
     }
     for section in &mut header.sections {
         let mut used = HashSet::new();
+        let mut next = header.default_code_state.as_ref()
+            .and_then(|state| state.next_items.get(&section.code).copied())
+            .unwrap_or(1);
+        let aliases = section.items.iter().flat_map(|item| item.aliases.iter()).cloned().collect::<Vec<_>>();
         for item in &mut section.items {
             let valid = public_code_serial(&item.code, section.code.as_str())
                 .filter(|serial| used.insert(*serial))
@@ -525,15 +829,10 @@ fn assign_missing_codes(header: &mut TaskFileHeader) {
                 item.code = canonical_public_code(&section.code, serial);
             }
         }
-        let mut next = used
-            .iter()
-            .copied()
-            .max()
-            .and_then(|value| value.checked_add(1))
-            .unwrap_or(1);
+        next = next.max(used.iter().copied().max().and_then(|value| value.checked_add(1)).unwrap_or(1));
         for item in &mut section.items {
             if item.code.is_empty() {
-                while used.contains(&next) {
+                while used.contains(&next) || aliases.iter().any(|alias| public_code_serial(alias, &section.code) == Some(next)) {
                     next = next.checked_add(1).unwrap_or(1);
                 }
                 item.code = canonical_public_code(&section.code, next);
@@ -541,7 +840,73 @@ fn assign_missing_codes(header: &mut TaskFileHeader) {
                 next = next.checked_add(1).unwrap_or(1);
             }
         }
+        if !section.items.is_empty() {
+            header.default_code_state.get_or_insert_with(DefaultCodeState::default).next_items.insert(section.code.clone(), next);
+        }
     }
+    header.default_code_state.get_or_insert_with(DefaultCodeState::default).next_section = Some(next_section as u64);
+}
+
+fn prefixed_section_number(code: &str, prefix: &str) -> Option<u64> {
+    let value = code.trim().to_ascii_uppercase();
+    let suffix = value.strip_prefix(prefix)?;
+    suffix.parse::<u64>().ok().filter(|value| *value > 0)
+}
+
+fn prefixed_item_numbers(code: &str, prefix: &str) -> Option<(u64, u64)> {
+    let mut parts = code.trim().split('-');
+    if let Some(section) = parts.next() {
+        if section.to_ascii_uppercase().starts_with(prefix) {
+            let section = section[prefix.len()..].parse().ok()?;
+            let item = parts.next()?.parse().ok()?;
+            if parts.next().is_none() && section > 0 && item > 0 { return Some((section, item)); }
+        }
+    }
+    let (section, item) = code.trim().strip_prefix('P')?.split_once('-')?;
+    Some((section.parse().ok()?, item.parse().ok()?))
+}
+
+fn section_code(prefix: &str, number: u64) -> String { format!("{prefix}{number}") }
+
+fn canonical_item_code(section_code: &str, serial: u64) -> String {
+    format!("{section_code}-{serial:03}")
+}
+
+fn canonicalize_project_header(header: &mut TaskFileHeader, prefix: &str, state: &mut TaskCodeState) -> Result<bool, String> {
+    let mut changed = false;
+    let mut used_sections = HashSet::new();
+    let mut next_section = state.next_sections.get(prefix).copied().unwrap_or(1);
+    for section in &mut header.sections {
+        let candidate = prefixed_section_number(&section.code, prefix)
+            .filter(|number| section.code.to_ascii_uppercase().starts_with(prefix) && used_sections.insert(*number));
+        let number = if let Some(number) = candidate { number } else {
+            while used_sections.contains(&next_section) { next_section = next_section.saturating_add(1); }
+            used_sections.insert(next_section); let value = next_section; next_section = next_section.saturating_add(1); value
+        };
+        let canonical = section_code(prefix, number);
+        if section.code != canonical { section.code = canonical; changed = true; }
+        state.next_sections.insert(prefix.to_owned(), state.next_sections.get(prefix).copied().unwrap_or(1).max(number.saturating_add(1)));
+    }
+    let mut used_items = HashMap::<String, HashSet<u64>>::new();
+    for section in &mut header.sections {
+        let section_number = prefixed_section_number(&section.code, prefix).unwrap_or(1);
+        let section_key = section_code(prefix, section_number);
+        let mut next_item = state.next_items.get(&section_key).copied().unwrap_or(1);
+        let section_used = used_items.entry(section_key.clone()).or_default();
+        for item in &mut section.items {
+            let old = item.code.clone();
+            let candidate = prefixed_item_numbers(&old, prefix).filter(|(old_section, serial)| old.to_ascii_uppercase().starts_with(&section_key) && *old_section == section_number && section_used.insert(*serial));
+            let serial = if let Some((_, serial)) = candidate { serial } else {
+                while section_used.contains(&next_item) { next_item = next_item.saturating_add(1); }
+                section_used.insert(next_item); let value = next_item; next_item = next_item.saturating_add(1); value
+            };
+            let canonical = canonical_item_code(&section_key, serial);
+            if !old.is_empty() && old != canonical && !item.aliases.iter().any(|alias| alias.eq_ignore_ascii_case(&old)) { item.aliases.push(old); }
+            if item.code != canonical { item.code = canonical; changed = true; }
+            state.next_items.insert(section_key.clone(), state.next_items.get(&section_key).copied().unwrap_or(1).max(serial.saturating_add(1)));
+        }
+    }
+    Ok(changed)
 }
 
 fn task_document_from_source(relative: &Path, source: &str) -> Result<TaskDocument, String> {
@@ -555,6 +920,11 @@ fn task_document_from_source(relative: &Path, source: &str) -> Result<TaskDocume
         sections: header.sections,
         body: body.to_owned(),
     })
+}
+
+fn task_document_from_header(relative: &Path, source: &str, mut header: TaskFileHeader, body: &str) -> Result<TaskDocument, String> {
+    normalize_task_document(&mut header, false)?;
+    Ok(TaskDocument { path: relative.to_string_lossy().into_owned(), title: header.title, revision: revision(source), sections: header.sections, body: body.to_owned() })
 }
 
 fn render_task_document(header: &TaskFileHeader, body: &str) -> Result<String, String> {
@@ -573,7 +943,18 @@ fn load_task_document(root: &Path, path: &str) -> Result<(PathBuf, TaskDocument,
     if !is_task_document_source(&source) {
         return Err("This Markdown file is not a task document.".into());
     }
-    let document = task_document_from_source(&relative, &source)?;
+    let document = {
+        let (header, body) = task_body_and_header(&source)?;
+        let folder = file.parent().unwrap_or(root);
+        let (_, prefix) = effective_prefix(root, folder)?;
+        if prefix == "P" {
+            task_document_from_source(&relative, &source)?
+        } else {
+            // Reads preserve the stored code. Legacy P codes are materialized
+            // only by an explicit prefix migration or the next mutation.
+            task_document_from_header(&relative, &source, header, body)?
+        }
+    };
     Ok((file, document, source))
 }
 
@@ -600,7 +981,7 @@ fn collect_task_documents(
         let entry = entry.map_err(io_error)?;
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == ".git" || name == SELARITE_DIRECTORY || name == MARKER_FILE {
+        if name == ".git" || name == SELARITE_DIRECTORY || name == MARKER_FILE || name == TASK_PREFIX_MARKER {
             continue;
         }
         let file_type = entry.file_type().map_err(io_error)?;
@@ -631,6 +1012,19 @@ fn collect_task_documents(
     Ok(())
 }
 
+fn collect_task_document_paths(current: &Path, output: &mut Vec<PathBuf>) -> Result<(), String> {
+    for entry in fs::read_dir(current).map_err(io_error)? {
+        let entry = entry.map_err(io_error)?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".git" || name == SELARITE_DIRECTORY || name == MARKER_FILE || name == TASK_PREFIX_MARKER { continue; }
+        let file_type = entry.file_type().map_err(io_error)?;
+        if file_type.is_dir() { collect_task_document_paths(&path, output)?; }
+        else if file_type.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md")) && is_task_document_file(&path)? { output.push(path); }
+    }
+    Ok(())
+}
+
 pub(super) fn list_documents(root: &Path) -> Result<Vec<TaskDocumentSummary>, String> {
     let _marker = with_task_lock(root)?;
     let mut result = Vec::new();
@@ -644,6 +1038,42 @@ pub(super) fn get_document(root: &Path, path: &str) -> Result<TaskDocument, Stri
     Ok(load_task_document(root, path)?.1)
 }
 
+pub(super) fn find_items_by_code(
+    root: &Path,
+    code: &str,
+) -> Result<Vec<TaskItemCodeMatch>, String> {
+    let _marker = with_task_lock(root)?;
+    let mut paths = Vec::new();
+    collect_task_document_paths(root, &mut paths)?;
+    let mut matches = Vec::new();
+    for path in paths {
+        let relative = path.strip_prefix(root).unwrap_or(&path);
+        let document = load_task_document(root, &relative.to_string_lossy())?.1;
+        for section in &document.sections {
+            for item in &section.items {
+                if task_code_matches(code, item, section, false) {
+                    matches.push(TaskItemCodeMatch {
+                        document_path: document.path.clone(),
+                        item_id: item.id.clone(),
+                        section_id: section.id.clone(),
+                        code: item.code.clone(),
+                        title: item.title.clone(),
+                        document_title: document.title.clone(),
+                    });
+                }
+            }
+        }
+    }
+    matches.sort_by(|left, right| {
+        left.document_path
+            .to_ascii_lowercase()
+            .cmp(&right.document_path.to_ascii_lowercase())
+            .then_with(|| left.code.to_ascii_lowercase().cmp(&right.code.to_ascii_lowercase()))
+            .then_with(|| left.item_id.cmp(&right.item_id))
+    });
+    Ok(matches)
+}
+
 pub(super) fn resolve_section_reference(
     document: &TaskDocument,
     reference: &str,
@@ -655,8 +1085,17 @@ pub(super) fn resolve_section_reference(
     {
         return Ok(section.id.clone());
     }
+    if let Some(section) = document
+        .sections
+        .iter()
+        .find(|section| section.code.eq_ignore_ascii_case(reference.trim()))
+    {
+        return Ok(section.id.clone());
+    }
     if let Some(index) = reference
+        .trim()
         .strip_prefix('P')
+        .or_else(|| reference.trim().strip_prefix('p'))
         .and_then(|value| value.parse::<usize>().ok())
     {
         if let Some(section) =
@@ -678,17 +1117,18 @@ pub(super) fn resolve_item_reference(
     document: &TaskDocument,
     reference: &str,
 ) -> Result<String, String> {
-    document
+    let matches = document
         .sections
         .iter()
-        .flat_map(|section| section.items.iter())
-        .find(|item| {
-            item.id == reference
-                || item.code.eq_ignore_ascii_case(reference)
-                || public_codes_match(reference, item.code.as_str())
-        })
-        .map(|item| item.id.clone())
-        .ok_or_else(|| format!("Unknown task item: {reference}"))
+        .flat_map(|section| section.items.iter().map(move |item| (section, item)))
+        .filter(|(section, item)| task_code_matches(reference, item, section, true))
+        .map(|(_, item)| item.id.clone())
+        .collect::<Vec<_>>();
+    match matches.as_slice() {
+        [id] => Ok(id.clone()),
+        [] => Err(format!("Unknown task item: {reference}")),
+        _ => Err(format!("Task item reference is ambiguous: {reference}")),
+    }
 }
 
 pub(super) fn resolve_item_references(
@@ -743,6 +1183,7 @@ pub(super) fn create_document(
         type_discriminator: None,
         title: title.to_owned(),
         sections: Vec::new(),
+        default_code_state: None,
         extra: BTreeMap::new(),
     };
     let source = render_task_document(&header, &format!("# {title}\n\n"))?;
@@ -766,17 +1207,23 @@ where
     }
     let (mut header, body) = task_body_and_header(&source)?;
     let mut body = body.to_owned();
+    let folder = file.parent().unwrap_or(root);
+    let (_, prefix) = effective_prefix(root, folder)?;
     // Materialize compatibility codes before mutation so deleting or editing
     // an old document never silently renumbers surviving items.
-    assign_missing_codes(&mut header);
+    if prefix == "P" { assign_missing_codes(&mut header); }
     mutate(&mut header, &mut body)?;
     header.kind = TASK_KIND.to_owned();
     normalize_task_document(&mut header, true)?;
-    assign_missing_codes(&mut header);
+    if prefix == "P" { assign_missing_codes(&mut header); }
+    let mut state = load_code_state(root)?;
+    if prefix != "P" {
+        canonicalize_project_header(&mut header, &prefix, &mut state)?;
+        save_code_state(root, &state)?;
+    }
     let rendered = render_task_document(&header, &body)?;
     write_atomic(&file, &rendered)?;
-    let relative = Path::new(path);
-    task_document_from_source(relative, &rendered)
+    Ok(load_task_document(root, path)?.1)
 }
 
 pub(super) fn add_section(
@@ -817,6 +1264,7 @@ pub(super) fn save_item(
         if item.id.is_empty() {
             item.id = String::new();
             item.code.clear();
+            item.aliases.clear();
         } else {
             let old_section = header
                 .sections
@@ -825,15 +1273,24 @@ pub(super) fn save_item(
                 .map(|section| section.id.as_str());
             if old_section != Some(section_id) {
                 // A move gets a fresh serial in the destination section.
+                if let Some(existing) = header.sections.iter().flat_map(|section| section.items.iter()).find(|existing| existing.id == item.id) {
+                    if !existing.code.is_empty() && !item.aliases.iter().any(|alias| alias.eq_ignore_ascii_case(&existing.code)) {
+                        item.aliases.push(existing.code.clone());
+                    }
+                    item.aliases.extend(existing.aliases.clone());
+                }
                 item.code.clear();
             } else {
-                item.code = header
+                let existing = header
                     .sections
                     .iter()
                     .flat_map(|section| section.items.iter())
                     .find(|existing| existing.id == item.id)
-                    .map(|existing| existing.code.clone())
-                    .unwrap_or_default();
+                    .cloned();
+                if let Some(existing) = existing {
+                    item.code = existing.code;
+                    item.aliases.extend(existing.aliases);
+                } else { item.code.clear(); }
             }
             // Saving an existing item may move it between sections. Remove the
             // old occurrence before inserting the edited value in its target.
@@ -996,6 +1453,14 @@ pub(super) fn get_task_document(
 }
 
 #[tauri::command]
+pub(super) fn find_task_items_by_code(
+    path: String,
+    code: String,
+) -> Result<Vec<TaskItemCodeMatch>, String> {
+    find_items_by_code(&task_root_from_path(&path)?, &code)
+}
+
+#[tauri::command]
 pub(super) fn create_task_document(
     path: String,
     parent_path: String,
@@ -1080,6 +1545,16 @@ pub(super) fn rename_task_document(
 #[tauri::command]
 pub(super) fn delete_task_document(path: String, document_path: String) -> Result<(), String> {
     delete_document(&task_root_from_path(&path)?, &document_path)
+}
+
+#[tauri::command]
+pub(super) fn get_folder_task_prefix(path: String, folder_path: String) -> Result<FolderTaskPrefix, String> {
+    get_task_prefix(&task_root_from_path(&path)?, &folder_path)
+}
+
+#[tauri::command]
+pub(super) fn set_folder_task_prefix(path: String, folder_path: String, prefix: String) -> Result<FolderTaskPrefix, String> {
+    set_task_prefix(&task_root_from_path(&path)?, &folder_path, &prefix)
 }
 
 #[cfg(test)]
@@ -1303,6 +1778,7 @@ mod tests {
                 tags: blocker.tags.clone(),
                 prerequisites: Vec::new(),
                 code: String::new(),
+                aliases: blocker.aliases.clone(),
                 priority: blocker.priority.clone(),
                 commits: blocker.commits.clone(),
             },
@@ -1349,11 +1825,106 @@ mod tests {
                     ..Default::default()
                 }],
             }],
+            default_code_state: None,
             extra: BTreeMap::new(),
         };
         assign_missing_codes(&mut header);
         assert_eq!(header.sections[0].items[0].code, "P5-1000");
-        assert!(public_codes_match("P5-001000", "P5-1000"));
+        assert!(codes_equal("P5-001000", "P5-1000"));
+    }
+
+    #[test]
+    fn configured_prefix_allocates_across_documents_and_keeps_alias_on_move() {
+        let lib = Library::new();
+        fs::create_dir(lib.0.join(SELARITE_DIRECTORY)).unwrap();
+        fs::create_dir(lib.0.join("Plans")).unwrap();
+        let configured = set_task_prefix(&lib.0, "Plans", "RC").unwrap();
+        assert_eq!(configured.prefix.as_deref(), Some("RC"));
+        assert_eq!(configured.effective_prefix, "RC");
+        let first = create_document(&lib.0, "Plans", "One").unwrap();
+        let first = add_section(&lib.0, &first.path, "Now", Some(&first.revision)).unwrap();
+        let first_id = first.sections[0].id.clone();
+        let first = save_item(&lib.0, &first.path, &first_id, TaskItem { title: "A".into(), ..Default::default() }, Some(&first.revision)).unwrap();
+        assert_eq!(first.sections[0].code, "RC1");
+        assert_eq!(first.sections[0].items[0].code, "RC1-001");
+        let second = create_document(&lib.0, "Plans", "Two").unwrap();
+        let second = add_section(&lib.0, &second.path, "Later", Some(&second.revision)).unwrap();
+        assert_eq!(second.sections[0].code, "RC2");
+        let second_id = second.sections[0].id.clone();
+        let second = save_item(&lib.0, &second.path, &second_id, TaskItem { title: "B".into(), ..Default::default() }, Some(&second.revision)).unwrap();
+        assert_eq!(second.sections[0].items[0].code, "RC2-001");
+        let second_section = add_section(&lib.0, &first.path, "Later", Some(&first.revision)).unwrap();
+        let target_id = second_section.sections[1].id.clone();
+        let moved = save_item(&lib.0, &first.path, &target_id, TaskItem { id: first.sections[0].items[0].id.clone(), title: "A".into(), ..Default::default() }, Some(&second_section.revision)).unwrap();
+        assert_eq!(moved.sections[1].items[0].code, "RC3-001");
+        assert!(moved.sections[1].items[0].aliases.iter().any(|alias| alias == "RC1-001"));
+        assert_eq!(resolve_item_reference(&moved, "RC1-001").unwrap(), moved.sections[1].items[0].id);
+    }
+
+    #[test]
+    fn prefixed_sections_keep_codes_on_unrelated_mutation() {
+        let lib = Library::new();
+        fs::create_dir(lib.0.join(SELARITE_DIRECTORY)).unwrap();
+        fs::create_dir(lib.0.join("Plans")).unwrap();
+        set_task_prefix(&lib.0, "Plans", "PR").unwrap();
+        let created = create_document(&lib.0, "Plans", "Stable").unwrap();
+        let first = add_section(&lib.0, &created.path, "One", Some(&created.revision)).unwrap();
+        let second = add_section(&lib.0, &first.path, "Two", Some(&first.revision)).unwrap();
+        let codes = second.sections.iter().map(|section| section.code.clone()).collect::<Vec<_>>();
+        let updated = save_item(&lib.0, &second.path, &second.sections[0].id, TaskItem { title: "Item".into(), status: "active".into(), ..Default::default() }, Some(&second.revision)).unwrap();
+        assert_eq!(updated.sections.iter().map(|section| section.code.clone()).collect::<Vec<_>>(), codes);
+    }
+
+    #[test]
+    fn invalid_code_does_not_match_global_lookup_and_default_high_water_survives_delete() {
+        let section = TaskSection { id: "S01".into(), code: "P1".into(), title: "One".into(), items: Vec::new() };
+        let item = TaskItem { id: "I01".into(), title: "Blank".into(), ..Default::default() };
+        assert!(!task_code_matches("abc", &item, &section, false));
+
+        let lib = Library::new();
+        fs::create_dir(lib.0.join(SELARITE_DIRECTORY)).unwrap();
+        let created = create_document(&lib.0, "", "High water").unwrap();
+        let section = add_section(&lib.0, &created.path, "One", Some(&created.revision)).unwrap();
+        let section_id = section.sections[0].id.clone();
+        let with_item = save_item(&lib.0, &section.path, &section_id, TaskItem { title: "Old".into(), ..Default::default() }, Some(&section.revision)).unwrap();
+        let deleted = delete_section(&lib.0, &with_item.path, &section_id, Some(&with_item.revision)).unwrap();
+        let recreated = add_section(&lib.0, &deleted.path, "Two", Some(&deleted.revision)).unwrap();
+        assert_eq!(recreated.sections[0].code, "P2");
+    }
+
+    #[test]
+    fn prefix_preflight_does_not_leave_marker_on_malformed_task() {
+        let lib = Library::new();
+        fs::create_dir(lib.0.join(SELARITE_DIRECTORY)).unwrap();
+        fs::create_dir(lib.0.join("Plans")).unwrap();
+        fs::write(lib.0.join("Plans/Bad.md"), "+++\nkind = 'task'\ntitle =\n+++\n").unwrap();
+        assert!(set_task_prefix(&lib.0, "Plans", "RC").is_err());
+        assert!(!lib.0.join("Plans").join(TASK_PREFIX_MARKER).exists());
+    }
+
+    #[test]
+    fn duplicate_empty_project_prefix_is_rejected_and_nested_marker_survives() {
+        let lib = Library::new();
+        fs::create_dir_all(lib.0.join(SELARITE_DIRECTORY)).unwrap();
+        fs::create_dir_all(lib.0.join("Projects/A/Empty")).unwrap();
+        fs::create_dir_all(lib.0.join("Projects/B/Empty")).unwrap();
+        fs::write(lib.0.join("Projects/A/Empty").join(TASK_PREFIX_MARKER), "RC").unwrap();
+        fs::write(lib.0.join("Projects/B/Empty").join(TASK_PREFIX_MARKER), "RC").unwrap();
+        assert!(set_task_prefix(&lib.0, "Projects", "RC").is_err());
+        assert_eq!(fs::read_to_string(lib.0.join("Projects/A/Empty").join(TASK_PREFIX_MARKER)).unwrap(), "RC");
+        assert_eq!(fs::read_to_string(lib.0.join("Projects/B/Empty").join(TASK_PREFIX_MARKER)).unwrap(), "RC");
+    }
+
+    #[test]
+    fn library_code_search_accepts_prefixed_and_legacy_forms() {
+        let lib = Library::new();
+        fs::write(
+            lib.0.join("Plan.md"),
+            "+++\nkind = 'task'\ntitle = 'Plan'\n[[sections]]\nid = 'S01'\ntitle = 'First'\n[[sections.items]]\nid = 'I01'\ntitle = 'One'\n[[sections.items]]\nid = 'I02'\ntitle = 'Two'\n+++\n# body\n",
+        )
+        .unwrap();
+        assert_eq!(find_items_by_code(&lib.0, "p1-001").unwrap().len(), 1);
+        assert_eq!(find_items_by_code(&lib.0, "P1-00002").unwrap()[0].item_id, "I02");
     }
 
     #[test]

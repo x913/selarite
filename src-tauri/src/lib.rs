@@ -2841,6 +2841,14 @@ pub mod mcp {
     }
 
     #[derive(Debug, Deserialize, schemars::JsonSchema)]
+    pub struct SearchTaskItemsParams {
+        /// Complete current task code or an explicit historic alias, for
+        /// example RC32-001 or P1-00001. A local P1-001 can return multiple
+        /// documents when the library contains multiple matching projects.
+        pub code: String,
+    }
+
+    #[derive(Debug, Deserialize, schemars::JsonSchema)]
     pub struct CreateTaskParams {
         /// Existing library-relative folder for the new task document. Use an empty string for the library root.
         #[serde(default)]
@@ -2971,6 +2979,16 @@ pub mod mcp {
         }
 
         #[tool(
+            description = "Find task items across the selected library by a complete current code or explicit historic alias. Matching is case-insensitive and accepts legacy numeric padding; project prefixes are part of identity, so RC32-001 does not match ZZ32-001. The result includes document path/title, section ID, item ID, canonical code, and item title."
+        )]
+        fn search_task_items(
+            &self,
+            Parameters(params): Parameters<SearchTaskItemsParams>,
+        ) -> String {
+            Self::tool_result(tasks::find_items_by_code(&self.library_root, &params.code))
+        }
+
+        #[tool(
             description = "Create a new task document as a Markdown file in an existing library folder. The returned document has an explicit task frontmatter discriminator, empty sections, a stable path, and a revision."
         )]
         fn create_task(&self, Parameters(params): Parameters<CreateTaskParams>) -> String {
@@ -3023,6 +3041,7 @@ pub mod mcp {
                         tags: params.tags,
                         prerequisites,
                         code: String::new(),
+                        aliases: Vec::new(),
                         priority: params.priority.unwrap_or_else(|| "normal".to_owned()),
                         commits: Vec::new(),
                     },
@@ -3056,6 +3075,7 @@ pub mod mcp {
                         None => existing.prerequisites,
                     },
                     code: String::new(),
+                    aliases: existing.aliases,
                     priority: params.priority.unwrap_or(existing.priority),
                     commits: existing.commits,
                 };
@@ -3490,6 +3510,9 @@ pub fn run() {
             mcp_connection_config,
             tasks::list_task_documents,
             tasks::get_task_document,
+            tasks::find_task_items_by_code,
+            tasks::get_folder_task_prefix,
+            tasks::set_folder_task_prefix,
             tasks::create_task_document,
             tasks::add_task_section,
             tasks::save_task_item,

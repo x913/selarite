@@ -52,9 +52,9 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 A Selarite library is a folder with a `.localnotes` marker and a Git repository. Notes are stored as Markdown files in the library's folders. Note metadata is stored in the Markdown frontmatter, while the editor presents it separately.
 
-The `.selarite` directory contains library data such as templates, tags, and flashcards. Flashcards are stored by stable note ID under `.selarite/flashcards` and are tracked by Git. Its `index.json` is a derived index and is excluded from Git. A note's saved chat is stored alongside it in a `.chat.json` file. Recent library and LLM settings are stored in application preferences, outside the library.
+The `.selarite` directory contains library data such as templates, tags, flashcards, and the task code ledger `.selarite/task-codes.json`; this ledger is tracked by Git alongside Markdown. Folder task prefixes are stored in `.selarite-task-prefix` marker files, also tracked by Git. Flashcards are stored by stable note ID under `.selarite/flashcards` and are tracked by Git. Its `index.json` is a derived index and is excluded from Git. A note's saved chat is stored alongside it in a `.chat.json` file. Recent library and LLM settings are stored in application preferences, outside the library.
 
-Task documents are ordinary Markdown files anywhere in the library. Their TOML frontmatter has an explicit task discriminator, title, ordered sections, and section items with stable local IDs, user-facing codes such as `P1-001` (at least three serial digits; `P1-1000` is not truncated), priorities (`low`, `normal`, or `high`), statuses, tags, prerequisites, and optional `commits` entries (`url` plus optional `message`). Commits are ordered newest first. Existing five-digit codes such as `P1-00001` remain valid in Markdown and as pasted references, and are exposed canonically as `P1-001`. Codes are retained across deletion and receive a new section-local serial when an item moves; old documents receive codes, the default `normal` priority, and an empty commits list compatibly on their first mutation. The document body and unknown frontmatter survive task mutations. Legacy files under `.selarite/tasks` are not included in the task-document API.
+Task documents are ordinary Markdown files anywhere in the library. Their TOML frontmatter has an explicit task discriminator, title, ordered sections, and section items with stable local IDs, user-facing codes such as `P1-001` (at least three serial digits; `P1-1000` is not truncated), priorities (`low`, `normal`, or `high`), statuses, tags, prerequisites, and optional `commits` entries (`url` plus optional `message`). A folder may set a project prefix; project codes then use the complete form `RC32-001` (prefix `RC`, section `32`, item `001`). Commits are ordered newest first. Existing five-digit codes such as `P1-00001` remain valid in Markdown and as pasted references, and are exposed canonically as `P1-001`. Explicit historic aliases (including old source-section IDs) remain searchable. Codes are retained across deletion and receive a new section-local serial when an item moves; old documents receive codes, the default `normal` priority, and an empty commits list compatibly on their first mutation. The document body and unknown frontmatter survive task mutations. Legacy files under `.selarite/tasks` are not included in the task-document API.
 
 ## MCP connection
 
@@ -66,9 +66,10 @@ Selarite mcp --library <library-path>
 
 Use the executable path supplied by the application when configuring an MCP client. Each connection operates on the library specified in its arguments.
 
-Task MCP tools are document-scoped:
+Task MCP tools are document-scoped for mutations, with library-wide code lookup:
 
 - `list_tasks` returns task-document paths, titles, revisions, and counts.
+- `search_task_items({ code })` finds task items across the library by a complete current code or explicit historic alias (case-insensitive; legacy numeric padding is accepted). For example, `RC32-001` does not match `ZZ32-001`; `P1-001` may return multiple matching documents.
 - `create_task({ parent_path, title })` creates a task document in an existing folder; use an empty `parent_path` for the library root.
 - `read_task({ task_path })` returns the complete document, including sections, item IDs, user-facing item codes, priorities, fields, body, and revision.
 - `add_task_section({ task_path, title, expected_revision })` adds an ordered section.
@@ -76,6 +77,8 @@ Task MCP tools are document-scoped:
 - `update_task_item({ task_path, section_id, item_id, expected_revision, title?, status?, priority?, tags?, prerequisites? })` applies a partial item update; section/item and prerequisite references accept opaque IDs or user-facing codes, and omitted fields are preserved.
 - `attach_task_commit({ task_path, section_id, item_id, url, message?, expected_revision })` attaches a repository commit link and returns the complete document with its new revision. URLs must be HTTP(S), contain no credentials, and identify a commit using `/commit/<id>`, `/commits/<id>`, or `/-/commit/<id>`; query parameters and fragments such as `?diff=split#diff` are preserved. This covers GitHub, GitLab, Bitbucket, and compatible self-hosted repository URLs. Commit identifiers are hexadecimal short/full IDs from 7 to 64 characters; a branch name such as `main` is rejected. Duplicate URLs are deduplicated and moved to the front.
 - `delete_task_item({ task_path, section_id, item_id, expected_revision })` and `delete_task_section({ task_path, section_id, expected_revision })` remove document content and return the new document.
+
+When work is committed outside Selarite, use the task code in the subject, for example `RC32-001 <description>`. Selarite links existing commits but does not create commits or push them.
 
 Every mutation requires the latest revision returned by `read_task` or the preceding mutation. A revision conflict means another edit was saved; read the document again before retrying. Task MCP tools do not edit note text or the legacy task directory.
 

@@ -39,6 +39,7 @@ export type TaskItem = {
   priority: TaskPriority;
   tags: string[];
   prerequisites: string[];
+  aliases?: string[];
   commits?: TaskCommit[];
 };
 export type TaskSection = { id: string; code?: string; title: string; items: TaskItem[] };
@@ -195,21 +196,24 @@ const priorityOptions = (labels: Labels) =>
     label: labels.priorities[value],
   }));
 export const publicTaskCode = (code: string) => {
-  const match = code.trim().match(/^(P\d+)-(\d+)$/i);
+  const match = code.trim().match(/^([A-Z]+\d*)-(\d+)$/i);
   if (!match) return code;
   const serial = match[2].replace(/^0+/, "");
   if (!serial) return code;
   return `${match[1].toUpperCase()}-${serial.padStart(3, "0")}`;
 };
-const publicTaskCodeAliases = (code: string) => {
-  const canonical = publicTaskCode(code);
-  const match = canonical.match(/^(P\d+)-(\d+)$/);
-  if (!match) return [code];
+export const projectTaskCode = (code: string, prefix?: string) => {
+  return publicTaskCode(code);
+};
+const publicTaskCodeAliases = (code: string, aliases: string[] = []) => {
+  const canonical = projectTaskCode(code);
+  const match = canonical.match(/^([A-Z]+\d*)-(\d+)$/);
+  if (!match) return [...new Set([canonical, code, ...aliases])];
   const serial = match[2];
-  return [...new Set([canonical, code, `${match[1]}-${serial.padStart(5, "0")}`])];
+  return [...new Set([canonical, code, `${match[1]}-${serial.padStart(5, "0")}`, ...aliases])];
 };
 const displayCode = (item: Pick<TaskItem, "id" | "code">) =>
-  item.code ? publicTaskCode(item.code) : item.id;
+  item.code ? projectTaskCode(item.code) : item.id;
 const sectionDisplayCode = (section: TaskSection) => {
   if (section.code) return section.code;
   const itemCode = section.items.find((item) => item.code)?.code;
@@ -619,7 +623,7 @@ function Editor({
   const phase = draft.phase || newSection.trim();
   const choices = tasks.filter((task) =>
     task.id !== original?.id &&
-    fold(`${publicTaskCodeAliases(task.code).join(" ")} ${task.title}`).includes(fold(query))
+    fold(`${publicTaskCodeAliases(task.code, task.aliases).join(" ")} ${task.title}`).includes(fold(query))
   );
   const blocked = blockedDependencies(tasks, original);
   const valid = Boolean(draft.title.trim() && phase);
@@ -985,6 +989,8 @@ type DashboardProps = {
     item: TaskItem,
     expectedRevision: string,
   ) => Promise<void>;
+  focusRequest?: { id: string; token: number } | null;
+  onFocusConsumed?: (token: number) => void;
 };
 export function TaskDocumentDashboard(
   {
@@ -996,6 +1002,8 @@ export function TaskDocumentDashboard(
     onAddSection,
     onDeleteSection,
     onDeleteItem,
+    focusRequest,
+    onFocusConsumed,
   }: DashboardProps,
 ) {
   const labels = copy[locale];
@@ -1020,7 +1028,7 @@ export function TaskDocumentDashboard(
       code: item.code || (() => {
         const prefix = sectionDisplayCode(section);
         const number = item.id.match(/(\d+)$/)?.[1];
-        return prefix && number ? publicTaskCode(`${prefix}-${number}`) : item.id;
+        return prefix && number ? projectTaskCode(`${prefix}-${number}`) : item.id;
       })(),
       phase: section.title,
       revision: "",
@@ -1038,6 +1046,12 @@ export function TaskDocumentDashboard(
       section.items.map((item) => [item.id, { section, item }] as const)
     ),
   );
+  const focusedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusRequest || focusedRef.current === String(focusRequest.token)) return;
+    const owner = ownerByItemId.get(focusRequest.id);
+    if (owner) { focusedRef.current = String(focusRequest.token); openEditor(owner.section, owner.item); onFocusConsumed?.(focusRequest.token); }
+  }, [focusRequest, ownerByItemId, onFocusConsumed]);
   const codeWidth = Math.min(
     132,
     Math.max(
@@ -1246,7 +1260,7 @@ export function TaskDocumentDashboard(
     terms.every((term) =>
       fold(
         [
-          ...publicTaskCodeAliases(item.code),
+          ...publicTaskCodeAliases(item.code, item.aliases),
           displayCode(item),
           item.id,
           item.title,
@@ -1257,7 +1271,7 @@ export function TaskDocumentDashboard(
           ...item.dependencies.map((id) => {
             const prerequisite = flat.find((candidate) => candidate.id === id);
             return prerequisite
-              ? publicTaskCodeAliases(prerequisite.code).join(" ")
+              ? publicTaskCodeAliases(prerequisite.code, prerequisite.aliases).join(" ")
               : id;
           }),
         ].join(" "),
@@ -1510,6 +1524,7 @@ export function TaskDocumentDashboard(
               priority: draft.priority,
               tags: draft.tags,
               prerequisites: draft.dependencies,
+              aliases: original?.aliases,
               commits: draft.commits,
             } satisfies TaskItem;
             const target = sections.find((section) =>
