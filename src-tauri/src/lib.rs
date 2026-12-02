@@ -1,4 +1,5 @@
 mod tasks;
+mod search;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -1090,13 +1091,21 @@ fn safe_relative_path(value: &str) -> Result<PathBuf, String> {
     Ok(path.to_owned())
 }
 
-fn library_root(path: &str) -> Result<PathBuf, String> {
+pub(crate) fn library_root(path: &str) -> Result<PathBuf, String> {
     let root = PathBuf::from(path);
     let inspection = inspect_library_path(&root)?;
     if inspection.kind != "valid" {
         return Err("This is not a Selarite library.".to_owned());
     }
     ensure_library_index(&root)?;
+    Ok(root)
+}
+
+pub(crate) fn search_library_root(path: &str) -> Result<PathBuf, String> {
+    let root = PathBuf::from(path);
+    if inspect_library_path(&root)?.kind != "valid" {
+        return Err("This is not a Selarite library.".to_owned());
+    }
     Ok(root)
 }
 
@@ -1478,6 +1487,11 @@ fn read_note_from_library(root: &Path, note_path: &str) -> Result<NoteDocument, 
     let mut note = parse_note(&source, fallback);
     note.path = relative.to_string_lossy().into_owned();
     Ok(note)
+}
+
+pub(crate) fn note_search_fields(source: &str, fallback: &str) -> (String, Vec<String>) {
+    let note = parse_note(source, fallback);
+    (note.metadata.title, note.metadata.tags)
 }
 
 fn note_chat_path(root: &Path, note_path: &str) -> Result<PathBuf, String> {
@@ -3574,6 +3588,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
+            search::search_library_entries,
             startup_state,
             inspect_library,
             open_library,

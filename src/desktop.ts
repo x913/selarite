@@ -31,13 +31,15 @@ export type LibraryEntry = {
   kind: 'folder' | 'note' | 'task';
   children: LibraryEntry[];
 };
-export type TaskCodeSearchResult = {
-  documentPath: string;
-  itemId: string;
-  sectionId: string;
-  code: string;
+export type LibrarySearchResult = {
+  kind: 'note' | 'task' | 'section' | 'item';
+  path: string;
   title: string;
-  documentTitle: string;
+  sectionId?: string;
+  itemId?: string;
+  code?: string;
+  documentTitle?: string;
+  sectionTitle?: string;
 };
 export type RecentNote = { path: string; name: string };
 
@@ -188,8 +190,8 @@ export async function getFolderTaskPrefix(path: string, folderPath: string): Pro
 export async function setFolderTaskPrefix(path: string, folderPath: string, prefix: string): Promise<{ prefix: string | null; effectivePrefix: string }> {
   return invoke('set_folder_task_prefix', { path, folderPath, prefix });
 }
-export async function findTaskItemsByCode(path: string, code: string): Promise<TaskCodeSearchResult[]> {
-  return invoke('find_task_items_by_code', { path, code });
+export async function searchLibraryEntries(path: string, query: string): Promise<LibrarySearchResult[]> {
+  return invoke<LibrarySearchResult[]>('search_library_entries', { path, query });
 }
 
 export async function getLibraryTags(path: string): Promise<string[]> { return invoke<string[]>('library_tags', { path }); }

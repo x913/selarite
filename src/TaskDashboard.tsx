@@ -3,6 +3,7 @@ import {
   type ReactNode,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -438,6 +439,145 @@ function Tags(
         </div>
       )}
     </fieldset>
+  );
+}
+
+function TaskTagsCell({ tags }: { tags: string[] }) {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(tags.length);
+  const [firstChipWidth, setFirstChipWidth] = useState<number | null>(null);
+  const [menuPosition, setMenuPosition] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const container = triggerRef.current;
+    const measure = measureRef.current;
+    if (!container || !measure) return;
+    const calculate = () => {
+      const available = container.clientWidth;
+      const chips = Array.from(measure.querySelectorAll<HTMLElement>('[data-tag-measure]'));
+      const widths = chips.map((chip) => chip.offsetWidth);
+      const gap = 4;
+      const countWidths = new Map(
+        Array.from(measure.querySelectorAll<HTMLElement>('[data-tag-count-measure]'))
+          .map((badge) => [Number(badge.dataset.tagCountMeasure), badge.offsetWidth]),
+      );
+      const countWidth = (count: number) => countWidths.get(count) ?? 0;
+      if (!tags.length || !available) {
+        setVisibleCount(tags.length);
+        setFirstChipWidth(null);
+        return;
+      }
+      const prefixWidths = [0];
+      widths.forEach((width) => prefixWidths.push(prefixWidths[prefixWidths.length - 1] + width));
+      const allWidth = prefixWidths[tags.length] + Math.max(0, tags.length - 1) * gap;
+      let fit = allWidth <= available ? tags.length : 0;
+      for (let count = tags.length - 1; count >= 1 && fit === 0; count -= 1) {
+        const hidden = tags.length - count;
+        const total = prefixWidths[count]
+          + Math.max(0, count - 1) * gap
+          + (hidden ? gap + countWidth(hidden) : 0);
+        if (total <= available) {
+          fit = count;
+          break;
+        }
+      }
+      if (fit === 0) fit = 1;
+      const hidden = tags.length - fit;
+      const reserved = hidden ? gap + countWidth(hidden) : 0;
+      const naturalWidth = widths[0] ?? 0;
+      setVisibleCount(fit);
+      setFirstChipWidth(fit === 1 && hidden ? Math.max(20, available - reserved) : naturalWidth);
+    };
+    calculate();
+    const observer = new ResizeObserver(calculate);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [tags]);
+
+  useEffect(() => {
+    if (!open) return;
+    const reposition = () => {
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const width = Math.min(320, window.innerWidth - 16);
+      const left = Math.min(Math.max(8, rect.left), window.innerWidth - width - 8);
+      const below = Math.max(40, window.innerHeight - rect.bottom - 8);
+      const above = Math.max(40, rect.top - 8);
+      const maxHeight = Math.min(240, Math.max(below, above));
+      const showAbove = below < Math.min(160, maxHeight) && above > below;
+      setMenuPosition({
+        top: showAbove ? Math.max(8, rect.top - maxHeight - 4) : rect.bottom + 4,
+        left,
+        maxHeight,
+      });
+    };
+    const outside = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (!triggerRef.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.preventDefault(); setOpen(false); triggerRef.current?.focus(); }
+    };
+    reposition();
+    document.addEventListener("mousedown", outside);
+    document.addEventListener("keydown", escape);
+    window.addEventListener("resize", reposition);
+    window.addEventListener("scroll", reposition, true);
+    return () => {
+      document.removeEventListener("mousedown", outside);
+      document.removeEventListener("keydown", escape);
+      window.removeEventListener("resize", reposition);
+      window.removeEventListener("scroll", reposition, true);
+    };
+  }, [open]);
+
+  if (!tags.length) return <div className="task-item-tags" aria-hidden="true" />;
+  const hiddenCount = tags.length - visibleCount;
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="task-item-tags"
+        aria-label={tags.join(", ")}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        onClick={(event) => { event.stopPropagation(); setOpen((value) => !value); }}
+      >
+        {tags.slice(0, visibleCount).map((tag, index) => (
+          <span
+            className="task-item-tags-chip"
+            key={`${tag}-${index}`}
+            style={index === 0 && firstChipWidth !== null ? { maxWidth: firstChipWidth } : undefined}
+            title={`#${tag}`}
+          >
+            #{tag}
+          </span>
+        ))}
+        {hiddenCount > 0 && <span className="task-item-tags-more">+{hiddenCount}</span>}
+      </button>
+      <div ref={measureRef} className="task-item-tags-measure" aria-hidden="true">
+        {tags.map((tag, index) => <span data-tag-measure key={`${tag}-${index}`}>#{tag}</span>)}
+        {Array.from({ length: tags.length }, (_, index) => (
+          <span data-tag-count-measure={index + 1} key={`count-${index}`}>+{index + 1}</span>
+        ))}
+      </div>
+      {open && menuPosition && createPortal(
+        <div
+          ref={menuRef}
+          className="task-item-tags-popover"
+          role="dialog"
+          aria-label="Tags"
+          style={{ top: menuPosition.top, left: menuPosition.left, maxHeight: menuPosition.maxHeight }}
+        >
+          {tags.map((tag, index) => <span key={`${tag}-${index}`}>#{tag}</span>)}
+        </div>,
+        document.body,
+      )}
+    </>
   );
 }
 
@@ -997,7 +1137,7 @@ type DashboardProps = {
     item: TaskItem,
     expectedRevision: string,
   ) => Promise<void>;
-  focusRequest?: { id: string; token: number } | null;
+  focusRequest?: { sectionId?: string; itemId?: string; token: number } | null;
   onFocusConsumed?: (token: number) => void;
 };
 export function TaskDocumentDashboard(
@@ -1057,9 +1197,27 @@ export function TaskDocumentDashboard(
   const focusedRef = useRef<string | null>(null);
   useEffect(() => {
     if (!focusRequest || focusedRef.current === String(focusRequest.token)) return;
-    const owner = ownerByItemId.get(focusRequest.id);
-    if (owner) { focusedRef.current = String(focusRequest.token); openEditor(owner.section, owner.item); onFocusConsumed?.(focusRequest.token); }
-  }, [focusRequest, ownerByItemId, onFocusConsumed]);
+    const owner = focusRequest.itemId ? ownerByItemId.get(focusRequest.itemId) : undefined;
+    if (owner) {
+      focusedRef.current = String(focusRequest.token);
+      openEditor(owner.section, owner.item);
+      onFocusConsumed?.(focusRequest.token);
+      return;
+    }
+    if (focusRequest.sectionId) {
+      const section = sections.find(value => value.id === focusRequest.sectionId);
+      if (!section) return;
+      focusedRef.current = String(focusRequest.token);
+      setCollapsed(current => {
+        if (!current.has(section.id)) return current;
+        const next = new Set(current);
+        next.delete(section.id);
+        return next;
+      });
+      window.requestAnimationFrame(() => Array.from(document.querySelectorAll<HTMLElement>("[data-task-section-id]")).find(node => node.dataset.taskSectionId === section.id)?.scrollIntoView({ behavior: "smooth", block: "center" }));
+      onFocusConsumed?.(focusRequest.token);
+    }
+  }, [focusRequest, ownerByItemId, onFocusConsumed, sections]);
   const codeWidth = Math.min(
     132,
     Math.max(
@@ -1070,19 +1228,7 @@ export function TaskDocumentDashboard(
       ),
     ),
   );
-  const tagsWidth = Math.min(
-    180,
-    Math.max(
-      labels.tags.length * 7 + 24,
-      flat.reduce(
-        (max, item) => item.tags.reduce(
-          (tagMax, tag) => Math.max(tagMax, tag.length * 6 + 28),
-          max,
-        ),
-        0,
-      ),
-    ),
-  );
+  const tagsWidth = 180;
   const dependenciesWidth = Math.min(
     180,
     Math.max(
@@ -1179,11 +1325,7 @@ export function TaskDocumentDashboard(
       key: "tags",
       header: labels.tags,
       width: pixel(tagsWidth),
-      renderCell: (item: TaskItem) => (
-        <div className="task-item-tags">
-          {item.tags.map((tag) => <span key={tag}>#{tag}</span>)}
-        </div>
-      ),
+      renderCell: (item: TaskItem) => <TaskTagsCell tags={item.tags} />,
     },
     {
       key: "dependencies",
@@ -1383,7 +1525,7 @@ export function TaskDocumentDashboard(
           const sectionProgress = getTaskProgress([section]);
           const isCollapsed = collapsed.has(section.id);
           return (
-            <section className="task-section" key={section.id}>
+            <section className="task-section" key={section.id} data-task-section-id={section.id}>
               <header className="task-section-heading">
                 <div className="task-section-leading">
                   <button

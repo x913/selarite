@@ -16,7 +16,7 @@ type Props = {
   path: string;
   taskPath?: string | null;
   onSnapshot?: (document: TaskDocument) => void;
-  focusRequest?: { documentPath: string; id: string; token: number } | null;
+  focusRequest?: { documentPath: string; sectionId?: string; itemId?: string; token: number } | null;
   onFocusConsumed?: (token: number) => void;
 };
 
@@ -202,7 +202,7 @@ export default function TaskWorkspace(
           onAddSection={addSection}
           onDeleteSection={deleteSection}
           onDeleteItem={deleteItem}
-          focusRequest={focusRequest?.documentPath === target && focusRequest.documentPath === taskDocument.path ? { id: focusRequest.id, token: focusRequest.token } : null}
+          focusRequest={focusRequest?.documentPath === target && focusRequest.documentPath === taskDocument.path ? { sectionId: focusRequest.sectionId, itemId: focusRequest.itemId, token: focusRequest.token } : null}
           onFocusConsumed={onFocusConsumed}
         />
       )}

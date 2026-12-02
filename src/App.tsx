@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } f
 import { createPortal } from 'react-dom';
 import { Button } from '@astryxdesign/core/Button';
 import DOMPurify from 'dompurify';
-import { ArrowUp, Check, ChevronDown, Columns2, FileText, FolderOpen, FolderPlus, GitBranch, Globe2, ListChecks, PanelLeftClose, PanelLeftOpen, PanelRightOpen, PanelTopClose, PanelTopOpen, PlugZap, Plus, Rows3, Search, Save, Settings as SettingsIcon, X } from 'lucide-react';
+import { ArrowUp, Check, ChevronDown, Columns2, FileText, FolderOpen, FolderPlus, GitBranch, Globe2, ListChecks, PanelLeftClose, PanelLeftOpen, PanelRightOpen, PanelTopClose, PanelTopOpen, PlugZap, Plus, Rows3, Save, Settings as SettingsIcon, X } from 'lucide-react';
 import { marked } from 'marked';
 import TaskWorkspace from './TaskWorkspace';
 import { getTaskProgress } from './TaskDashboard';
@@ -11,13 +11,15 @@ import PopoverSelect from './PopoverSelect';
 import LibraryChooser from './LibraryChooser';
 import { FlashcardEditorDock, FlashcardsPanel, ReviewSession, isFlashcardDraftDirty, type FlashcardDraft, type ReviewScope } from './Flashcards';
 import MilkdownEditor, { type LinkTarget } from './MilkdownEditor';
-import { chatWithNote, clearNoteChat, countNoteContext, createFlashcard, createFolder, createLibraryTag, createNote, createTask, deleteFolder, deleteNote, deleteTask, findTaskItemsByCode, getFolderTaskPrefix, getGitOverview, getLibraryTags, getLibraryTemplates, getLibraryTree, getLlmModels, getLlmSettings, getMcpConnectionConfig, getNoteChat, getNoteSummaries, getRecentNotes, getStartupState, readNote, readTask, renameFolder, renameNote, renameTask, revealInFinder, saveLlmSettings, setFolderTaskPrefix, summarizeNoteChat, testLlmConnection, updateFlashcard, writeNote, type ChatMessage, type GitOverview, type LibraryEntry, type LibrarySummary, type LlmSettings, type McpConnectionConfig, type NoteChat, type NoteDocument, type NoteMetadata, type NoteSummary, type RecentLibrary, type RecentNote, type SourceEntry, type TaskCodeSearchResult, type TaskDocument } from './desktop';
+import LibrarySearch from './LibrarySearch';
+import { chatWithNote, clearNoteChat, countNoteContext, createFlashcard, createFolder, createLibraryTag, createNote, createTask, deleteFolder, deleteNote, deleteTask, getFolderTaskPrefix, getGitOverview, getLibraryTags, getLibraryTemplates, getLibraryTree, getLlmModels, getLlmSettings, getMcpConnectionConfig, getNoteChat, getNoteSummaries, getRecentNotes, getStartupState, readNote, readTask, renameFolder, renameNote, renameTask, revealInFinder, saveLlmSettings, setFolderTaskPrefix, summarizeNoteChat, testLlmConnection, updateFlashcard, writeNote, type ChatMessage, type GitOverview, type LibraryEntry, type LibrarySearchResult, type LibrarySummary, type LlmSettings, type McpConnectionConfig, type NoteChat, type NoteDocument, type NoteMetadata, type NoteSummary, type RecentLibrary, type RecentNote, type SourceEntry, type TaskDocument } from './desktop';
 
 
 type Panel = 'none' | 'details' | 'settings';
 type DetailsTab = 'note' | 'cards' | 'chat';
 type FileAction = { kind: 'rename' | 'renameFolder' | 'folder' | 'delete'; entry?: LibraryEntry; parentPath?: string };
-type PendingFlashcardAction = { kind: 'draft'; draft: FlashcardDraft } | { kind: 'note'; path: string } | { kind: 'task'; path: string } | { kind: 'createNote'; title: string; template: string; parentPath: string } | { kind: 'createTask'; title: string; parentPath: string } | { kind: 'close' };
+type TaskFocusRequest = { documentPath: string; sectionId?: string; itemId?: string; token: number };
+type PendingFlashcardAction = { kind: 'draft'; draft: FlashcardDraft } | { kind: 'note'; path: string } | { kind: 'task'; path: string; focusRequest?: TaskFocusRequest } | { kind: 'createNote'; title: string; template: string; parentPath: string } | { kind: 'createTask'; title: string; parentPath: string } | { kind: 'close' };
 
 const OPENAI_MODEL_LABELS: Record<string, string> = {
   'gpt-6.2-sol': 'GPT-6.2 Sol',
@@ -379,24 +381,6 @@ function FolderProperties({ libraryPath, folderPath, onClose, onSaved }: { libra
   return <div className="new-note-backdrop" role="presentation"><form className="new-note-dialog folder-properties-dialog" role="dialog" aria-label="Folder properties" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); onClose(); } }} onSubmit={event => { event.preventDefault(); void save(); }}><header><h1>Folder properties</h1><Button label="Close" variant="ghost" size="sm" isIconOnly icon={<X size={17} />} onClick={onClose} /></header><label><span>Task prefix</span><input aria-label="Task prefix" autoFocus value={value} placeholder="Inherited" onChange={event => setValue(event.target.value.replace(/[^a-z]/gi, '').slice(0, 12))} /><small>Clear to inherit from a parent. Preview: {previewPrefix}{sectionSuffix}-008</small></label>{error && <p className="workspace-error" role="alert">{error}</p>}<footer><Button label="Save" tooltip="Save" variant="primary" size="sm" isIconOnly icon={<Check size={16} />} type="submit" isDisabled={working || !loaded} /></footer></form></div>;
 }
 
-function TaskCodeLookup({ libraryPath, onOpen, onClose }: { libraryPath: string; onOpen: (result: TaskCodeSearchResult) => void; onClose: () => void }) {
-  const [query, setQuery] = useState('');
-  const [results, setResults] = useState<TaskCodeSearchResult[]>([]);
-  const [working, setWorking] = useState(false);
-  const [error, setError] = useState('');
-  const [searched, setSearched] = useState(false);
-  useEffect(() => { const close = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); }; window.addEventListener('keydown', close); return () => window.removeEventListener('keydown', close); }, [onClose]);
-  const search = async () => {
-    const code = query.trim();
-    if (!code || working) return;
-    setWorking(true); setError('');
-    try { const next = await findTaskItemsByCode(libraryPath, code); setResults(next); setSearched(true); if (next.length === 1) onOpen(next[0]); }
-    catch (reason) { setError(String(reason)); setResults([]); setSearched(true); }
-    finally { setWorking(false); }
-  };
-  return <div className="new-note-backdrop" role="presentation"><section className="new-note-dialog task-code-lookup" role="dialog" aria-label="Find task code"><header><h1>Find task code</h1><Button label="Close" variant="ghost" size="sm" isIconOnly icon={<X size={17} />} onClick={onClose} /></header><form onSubmit={event => { event.preventDefault(); void search(); }}><input aria-label="Task code" autoFocus value={query} placeholder="RC32-001" onChange={event => { setQuery(event.target.value); setSearched(false); }} /><Button label="Search" tooltip="Search" variant="primary" size="sm" isIconOnly icon={<Search size={16} />} type="submit" isDisabled={!query.trim() || working} /></form>{error && <p className="task-error" role="alert">{error}</p>}<div className="task-code-results">{results.map(result => <button type="button" key={`${result.documentPath}:${result.itemId}`} onClick={() => onOpen(result)}><code>{result.code}</code><strong>{result.title}</strong><span>{result.documentTitle} · {result.documentPath}</span></button>)}{searched && !working && query.trim() && !results.length && !error && <span>No matching task items</span>}</div></section></div>;
-}
-
 function Workspace({ library }: { library: LibrarySummary }) {
   const [task, setTask] = useState<TaskDocument | null>(null);
   const tasksOpen = Boolean(task);
@@ -434,8 +418,7 @@ function Workspace({ library }: { library: LibrarySummary }) {
   const [error, setError] = useState<string | null>(null);
   const [contextEntry, setContextEntry] = useState<{ entry: LibraryEntry; x: number; y: number } | null>(null);
   const [folderProperties, setFolderProperties] = useState<string | null>(null);
-  const [taskLookupOpen, setTaskLookupOpen] = useState(false);
-  const [taskFocusRequest, setTaskFocusRequest] = useState<{ documentPath: string; id: string; token: number } | null>(null);
+  const [taskFocusRequest, setTaskFocusRequest] = useState<TaskFocusRequest | null>(null);
   const [fileAction, setFileAction] = useState<FileAction | null>(null);
   const [reviewScope, setReviewScope] = useState<ReviewScope | null>(null);
   const [flashcardDraft, setFlashcardDraft] = useState<FlashcardDraft | null>(null);
@@ -545,17 +528,18 @@ function Workspace({ library }: { library: LibrarySummary }) {
     setPendingFlashcardAction(null);
     await loadNote(path);
   };
-  const openTask = async (path: string, preserveFocus = false) => {
+  const openTask = async (path: string, preserveFocus = false, focusRequest?: TaskFocusRequest) => {
     if (!preserveFocus) setTaskFocusRequest(null);
+    if (focusRequest) setTaskFocusRequest(focusRequest);
     if (task?.path === path) return;
-    if (flashcardDirty) { setPendingFlashcardAction({ kind: 'task', path }); return; }
+    if (flashcardDirty) { setPendingFlashcardAction({ kind: 'task', path, focusRequest }); return; }
     setFlashcardDraft(null); setPendingFlashcardAction(null); await loadTask(path);
   };
-  const openTaskLookupResult = (result: TaskCodeSearchResult) => {
-    setTaskLookupOpen(false);
-    const request = { documentPath: result.documentPath, id: result.itemId, token: Date.now() + Math.random() };
-    setTaskFocusRequest(request);
-    void openTask(result.documentPath, true);
+  const openSearchResult = (result: LibrarySearchResult) => {
+    if (result.kind === 'note') { void openNote(result.path); return; }
+    if (result.kind === 'task') { void openTask(result.path); return; }
+    const focusRequest: TaskFocusRequest = { documentPath: result.path, sectionId: result.sectionId, itemId: result.itemId, token: Date.now() + Math.random() };
+    void openTask(result.path, true, focusRequest);
   };
   const openEntry = (path: string, kind: LibraryEntry['kind']) => { if (kind === 'task') void openTask(path); else if (kind === 'note') void openNote(path); };
   const openPath = async (path: string) => { const entry = findTreeEntry(tree, path); if (entry?.kind === 'task') await openTask(path); else await openNote(path, entry?.kind); };
@@ -590,7 +574,7 @@ function Workspace({ library }: { library: LibrarySummary }) {
     }
     setFlashcardDraft(null);
     if (action.kind === 'note') void loadNote(action.path);
-    if (action.kind === 'task') void loadTask(action.path);
+    if (action.kind === 'task') { if (action.focusRequest) setTaskFocusRequest(action.focusRequest); void loadTask(action.path); }
     if (action.kind === 'createNote') void performCreateNewNote(action.title, action.template, action.parentPath);
     if (action.kind === 'createTask') void performCreateNewTask(action.title, action.parentPath);
   };
@@ -717,7 +701,7 @@ function Workspace({ library }: { library: LibrarySummary }) {
     </header>
     <section className="workspace">
       {libraryOpen && <aside className="library" aria-label="Library">
-        <Button label="Find task code" tooltip="Find task code" variant="ghost" size="sm" isIconOnly icon={<Search size={16} />} onClick={() => setTaskLookupOpen(true)} />
+        <LibrarySearch libraryPath={library.path} locale={breadcrumbLocale} onOpen={openSearchResult} />
         <div className="library-heading"><span>{library.displayName}</span><span className="library-create" ref={rootCreateAnchor}><Button label="Create in library root" tooltip="Create in library root" variant="ghost" size="sm" isIconOnly icon={<Plus size={17} />} onClick={() => setNewItemPopover(current => current === 'root' ? null : 'root')} />{newItemPopover === 'root' && <NewItemPopover anchor={rootCreateAnchor.current} onNote={() => { setNewItemParent(''); setNewNoteOpen(true); setNewItemPopover(null); }} onTask={() => { setNewItemParent(''); setNewTaskOpen(true); setNewItemPopover(null); }} onFolder={() => { setFileAction({ kind: 'folder', parentPath: '' }); setNewItemPopover(null); }} onClose={() => setNewItemPopover(null)} />}</span></div>
         <section className="file-tree-section"><div className="tree">{tree.length ? <Tree entries={tree} activePath={selectedEntry?.path} activeFolder={activeFolder} onOpen={path => void openNote(path)} onFolder={path => { setActiveFolder(path); setSelectedEntry({ path, name: path.split('/').pop() ?? '', kind: 'folder', children: [] }); }} onContext={openContext} /> : <div className="empty-tree">No files yet</div>}</div><section className="recent-notes"><button className="section-toggle" type="button" onClick={() => setRecentOpen(value => !value)}><ChevronDown className={recentOpen ? '' : 'collapsed'} size={13} />Recent</button>{recentOpen && recentNotes.map(item => <button key={item.path} type="button" onClick={() => void openNote(item.path)}><FileText size={13} />{item.name}</button>)}</section></section>
       </aside>}
@@ -732,7 +716,6 @@ function Workspace({ library }: { library: LibrarySummary }) {
     {contextEntry?.entry.kind === 'task' && <div className="context-menu" style={{ left: contextEntry.x, top: contextEntry.y }}><button onClick={() => { setFileAction({ kind: 'rename', entry: contextEntry.entry }); closeContext(); }}>Rename</button><button onClick={() => { setFileAction({ kind: 'delete', entry: contextEntry.entry }); closeContext(); }}>Delete</button></div>}
     {reviewScope && <ReviewSession libraryPath={library.path} scope={reviewScope} onClose={() => setReviewScope(null)} onError={setError} />}
     {folderProperties && <FolderProperties libraryPath={library.path} folderPath={folderProperties} onClose={() => setFolderProperties(null)} onSaved={() => { void refreshTree(); if (task?.path.startsWith(`${folderProperties}/`) || task?.path === `${folderProperties}.md`) void loadTask(task.path); }} />}
-    {taskLookupOpen && <TaskCodeLookup libraryPath={library.path} onOpen={openTaskLookupResult} onClose={() => setTaskLookupOpen(false)} />}
     {error && <div className="workspace-error" role="alert">{error}<button onClick={() => setError(null)} aria-label="Close error"><X size={15} /></button></div>}
   </main>;
 }

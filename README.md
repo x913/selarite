@@ -11,6 +11,7 @@ The project is in early development. The application version in the project conf
 - Organize notes using tags, sources, and links to subtopics. Open notes side by side in a split editor.
 - Chat about the current note using OpenAI or an OpenAI-compatible provider. The chat history is saved locally for each note; the OpenAI provider also offers an optional web-search control.
 - Open a task document from the unified tree to edit its sections and items in its own workspace. Each task document is refreshed independently, and MCP-created changes are reflected in the tree without resetting the current note or task unnecessarily.
+- Search the whole library from one compact command: note, task, and phase titles use case-insensitive text; `tag:` searches note or task-item tags as you type (with an optional `#`), and `pid:` searches current or historic task codes including legacy padding.
 - View Git changes and recent commit history in the Git panel.
 - Create and edit memory flashcards for a note, then review due cards for one note or an entire folder tree using Again, Hard, Good, and Easy ratings.
 - Connect an external MCP client to search notes, manage flashcards, and update the task dashboard.

@@ -938,6 +938,21 @@ fn task_document_from_source(relative: &Path, source: &str) -> Result<TaskDocume
     })
 }
 
+pub(super) fn parse_task_document_for_search(
+    relative: &Path,
+    source: &str,
+) -> Result<TaskDocument, String> {
+    task_document_from_source(relative, source)
+}
+
+pub(super) fn task_code_matches_for_search(
+    query: &str,
+    item: &TaskItem,
+    section: &TaskSection,
+) -> bool {
+    task_code_matches(query, item, section, false)
+}
+
 fn task_document_from_header(relative: &Path, source: &str, mut header: TaskFileHeader, body: &str) -> Result<TaskDocument, String> {
     normalize_task_document(&mut header, false)?;
     Ok(TaskDocument { path: relative.to_string_lossy().into_owned(), title: header.title, revision: revision(source), sections: header.sections, body: body.to_owned() })
