@@ -2,7 +2,8 @@ mod tasks;
 
 use std::{
     collections::{HashMap, HashSet},
-    fs,
+    fs::{self, OpenOptions},
+    io::Write,
     path::{Component, Path, PathBuf},
     process::Command,
 };
@@ -912,6 +913,41 @@ fn safe_directory_name(name: &str) -> Result<&str, String> {
     Ok(name)
 }
 
+pub(crate) fn write_atomic_no_replace(path: &Path, data: &str) -> Result<(), String> {
+    let temporary = path.with_file_name(format!(".{}.tmp", Uuid::new_v4()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|error| format!("Could not create temporary file: {error}"))?;
+    let result = file
+        .write_all(data.as_bytes())
+        .and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(error) = result.and_then(|_| fs::hard_link(&temporary, path)) {
+        let _ = fs::remove_file(&temporary);
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(
+                "A note or task document with this name already exists in this folder.".to_owned(),
+            );
+        }
+        return Err(format!("Could not create the note: {error}"));
+    }
+    let _ = fs::remove_file(&temporary);
+    Ok(())
+}
+
+fn move_file_no_replace(source: &Path, target: &Path) -> Result<(), String> {
+    fs::hard_link(source, target).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            "A note or task document with this name already exists in this folder.".to_owned()
+        } else {
+            format!("Could not rename note: {error}")
+        }
+    })?;
+    fs::remove_file(source).map_err(|error| format!("Could not rename note: {error}"))
+}
+
 fn run_git(path: &Path, arguments: &[&str]) -> Result<(), String> {
     let output = Command::new("git")
         .current_dir(path)
@@ -1247,7 +1283,11 @@ fn collect_note_paths(current: &Path, notes: &mut Vec<PathBuf>) -> Result<(), St
                 .extension()
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
         {
-            notes.push(path);
+            let source = fs::read_to_string(&path)
+                .map_err(|error| format!("Could not read note: {error}"))?;
+            if !tasks::is_task_document_candidate_source(&source) {
+                notes.push(path);
+            }
         }
     }
     Ok(())
@@ -1402,6 +1442,7 @@ fn indexed_summaries(root: &Path) -> Result<Vec<NoteSummary>, String> {
     Ok(load_library_index(root)?
         .notes
         .into_iter()
+        .filter(|note| read_note_from_library(root, &note.path).is_ok())
         .map(|note| NoteSummary {
             id: note.id,
             path: note.path,
@@ -1427,6 +1468,9 @@ fn read_note_from_library(root: &Path, note_path: &str) -> Result<NoteDocument, 
     }
     let source =
         fs::read_to_string(&file).map_err(|error| format!("Could not read note: {error}"))?;
+    if tasks::is_task_document_candidate_source(&source) {
+        return Err("Task documents are not notes.".to_owned());
+    }
     let fallback = file
         .file_stem()
         .and_then(|name| name.to_str())
@@ -1447,6 +1491,11 @@ fn note_chat_path(root: &Path, note_path: &str) -> Result<PathBuf, String> {
     let note = root.join(&relative);
     if !note.is_file() {
         return Err("This note no longer exists.".to_owned());
+    }
+    let source =
+        fs::read_to_string(&note).map_err(|error| format!("Could not read note: {error}"))?;
+    if tasks::is_task_document_candidate_source(&source) {
+        return Err("Task documents cannot have a conversation.".to_owned());
     }
     Ok(note.with_extension("chat.json"))
 }
@@ -1885,6 +1934,13 @@ fn entry_tree(root: &Path, current: &Path) -> Result<Vec<LibraryEntry>, String> 
                 .extension()
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
         {
+            let source = fs::read_to_string(&path)
+                .map_err(|error| format!("Could not read library entry: {error}"))?;
+            let kind = if tasks::is_task_document_candidate_source(&source) {
+                "task"
+            } else {
+                "note"
+            };
             result.push(LibraryEntry {
                 path: path
                     .strip_prefix(root)
@@ -1892,7 +1948,7 @@ fn entry_tree(root: &Path, current: &Path) -> Result<Vec<LibraryEntry>, String> 
                     .to_string_lossy()
                     .into_owned(),
                 name: name.trim_end_matches(".md").to_owned(),
-                kind: "note".to_owned(),
+                kind: kind.to_owned(),
                 children: Vec::new(),
             });
         }
@@ -1929,6 +1985,11 @@ fn collect_recent_notes(
                 .extension()
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
         {
+            let source = fs::read_to_string(&path)
+                .map_err(|error| format!("Could not read note: {error}"))?;
+            if tasks::is_task_document_candidate_source(&source) {
+                continue;
+            }
             let modified = entry
                 .metadata()
                 .and_then(|metadata| metadata.modified())
@@ -2164,11 +2225,10 @@ fn create_note(
         .map_err(|error| format!("Could not read the selected template: {error}"))?;
     let metadata = new_metadata(title)?;
     let content = format!("# {title}\n\n{}", body.trim_start());
-    fs::write(
+    write_atomic_no_replace(
         &note_path,
-        format!("{}{}", metadata_header(&metadata), content),
-    )
-    .map_err(|error| format!("Could not create the note: {error}"))?;
+        &format!("{}{}", metadata_header(&metadata), content),
+    )?;
     let note = NoteDocument {
         path: note_path
             .strip_prefix(&root)
@@ -2207,6 +2267,11 @@ fn write_note(
     if !file.is_file() {
         return Err("This note no longer exists.".to_owned());
     }
+    let existing =
+        fs::read_to_string(&file).map_err(|error| format!("Could not read note: {error}"))?;
+    if tasks::is_task_document_candidate_source(&existing) {
+        return Err("Task documents must be edited through task commands.".to_owned());
+    }
     let file_name = safe_directory_name(&metadata.title)?;
     let destination = file
         .parent()
@@ -2218,14 +2283,18 @@ fn write_note(
     validate_subtopics(&root, &metadata.id, &metadata.subtopics)?;
     metadata.updated = now()?;
     if destination != file {
-        fs::rename(&file, &destination)
-            .map_err(|error| format!("Could not rename note: {error}"))?;
+        write_atomic_no_replace(
+            &destination,
+            &format!("{}{}", metadata_header(&metadata), content),
+        )?;
+        fs::remove_file(&file).map_err(|error| format!("Could not rename note: {error}"))?;
+    } else {
+        fs::write(
+            &destination,
+            format!("{}{}", metadata_header(&metadata), content),
+        )
+        .map_err(|error| format!("Could not save note: {error}"))?;
     }
-    fs::write(
-        &destination,
-        format!("{}{}", metadata_header(&metadata), content),
-    )
-    .map_err(|error| format!("Could not save note: {error}"))?;
     let saved = NoteDocument {
         path: destination
             .strip_prefix(&root)
@@ -2257,7 +2326,9 @@ fn rename_note(path: String, note_path: String, name: String) -> Result<String, 
         return Err("A note with this name already exists.".to_owned());
     }
     let mut note = read_note_from_library(&root, &note_path)?;
-    fs::rename(&source, &target).map_err(|error| format!("Could not rename note: {error}"))?;
+    if target != source {
+        move_file_no_replace(&source, &target)?;
+    }
     note.path = target
         .strip_prefix(&root)
         .unwrap_or(&target)
@@ -2727,44 +2798,71 @@ pub mod mcp {
     }
 
     #[derive(Debug, Deserialize, schemars::JsonSchema)]
-    pub struct AddTaskPhaseParams {
-        /// Name of the new task section as it should appear on the dashboard.
-        pub name: String,
+    pub struct TaskPathParams {
+        /// Library-relative path of a task document, for example "Plans/Roadmap.md".
+        pub task_path: String,
     }
 
     #[derive(Debug, Deserialize, schemars::JsonSchema)]
     pub struct CreateTaskParams {
+        /// Existing library-relative folder for the new task document. Use an empty string for the library root.
+        #[serde(default)]
+        pub parent_path: String,
         pub title: String,
-        /// An existing section name returned by list_tasks.
-        pub phase: String,
-        /// One of discussion, planned, active, or done. Defaults to planned.
-        pub status: Option<String>,
-        #[serde(default)]
-        pub tags: Vec<String>,
-        /// IDs of tasks that this task depends on.
-        #[serde(default)]
-        pub dependencies: Vec<String>,
-        /// Ordered checklist stages belonging to this task.
-        #[serde(default)]
-        pub stages: Vec<tasks::TaskStage>,
     }
 
     #[derive(Debug, Deserialize, schemars::JsonSchema)]
-    pub struct UpdateTaskParams {
-        /// Stable task ID from list_tasks.
-        pub id: String,
-        /// Task revision from list_tasks or the last successful write.
+    pub struct TaskSectionMutationParams {
+        pub task_path: String,
+        pub title: String,
+        /// Revision returned by read_task or the last successful mutation.
         pub expected_revision: String,
-        pub title: Option<String>,
-        pub phase: Option<String>,
+    }
+
+    #[derive(Debug, Deserialize, schemars::JsonSchema)]
+    pub struct CreateTaskItemParams {
+        pub task_path: String,
+        /// Local section ID returned by read_task.
+        pub section_id: String,
+        pub title: String,
         /// One of discussion, planned, active, or done.
+        #[serde(default)]
         pub status: Option<String>,
-        /// Replacement tag list. Omit to keep current tags.
+        #[serde(default)]
+        pub tags: Vec<String>,
+        /// Local item IDs returned by read_task.
+        #[serde(default)]
+        pub prerequisites: Vec<String>,
+        pub expected_revision: String,
+    }
+
+    #[derive(Debug, Deserialize, schemars::JsonSchema)]
+    pub struct UpdateTaskItemParams {
+        pub task_path: String,
+        pub section_id: String,
+        pub item_id: String,
+        /// Revision returned by read_task or the last successful mutation.
+        pub expected_revision: String,
+        /// Omit a field to preserve its current value. A status-only patch therefore cannot erase tags or prerequisites.
+        pub title: Option<String>,
+        pub status: Option<String>,
         pub tags: Option<Vec<String>>,
-        /// Replacement list of prerequisite IDs. Omit to keep current dependencies.
-        pub dependencies: Option<Vec<String>>,
-        /// Replacement ordered checklist. Omit to keep the current stages.
-        pub stages: Option<Vec<tasks::TaskStage>>,
+        pub prerequisites: Option<Vec<String>>,
+    }
+
+    #[derive(Debug, Deserialize, schemars::JsonSchema)]
+    pub struct DeleteTaskItemParams {
+        pub task_path: String,
+        pub section_id: String,
+        pub item_id: String,
+        pub expected_revision: String,
+    }
+
+    #[derive(Debug, Deserialize, schemars::JsonSchema)]
+    pub struct DeleteTaskSectionParams {
+        pub task_path: String,
+        pub section_id: String,
+        pub expected_revision: String,
     }
 
     #[derive(Clone)]
@@ -2811,71 +2909,120 @@ pub mod mcp {
     #[tool_router(server_handler)]
     impl SelariteMcp {
         #[tool(
-            description = "Read the selected library's task dashboard, including sections in display order, task IDs, titles, statuses, tags, prerequisite IDs, and revisions."
+            description = "List task documents in the selected library. Each result includes its library-relative path, title, revision, section count, and item count. This does not include notes or legacy .selarite/tasks files."
         )]
         fn list_tasks(&self) -> String {
-            Self::tool_result(tasks::board(&self.library_root))
-        }
-
-        #[tool(description = "Add a named section to the selected library's task dashboard.")]
-        fn add_task_phase(&self, Parameters(params): Parameters<AddTaskPhaseParams>) -> String {
-            Self::tool_result(
-                tasks::add_phase(&self.library_root, &params.name)
-                    .map(|()| serde_json::json!({ "phase": params.name.trim() })),
-            )
+            Self::tool_result(tasks::list_documents(&self.library_root))
         }
 
         #[tool(
-            description = "Create a Markdown task in an existing section of the selected library. Returns the stored task and its revision."
+            description = "Create a new task document as a Markdown file in an existing library folder. The returned document has an explicit task frontmatter discriminator, empty sections, a stable path, and a revision."
         )]
         fn create_task(&self, Parameters(params): Parameters<CreateTaskParams>) -> String {
-            let draft = tasks::TaskDraft {
-                title: params.title,
-                phase: params.phase,
-                status: params.status.unwrap_or_else(|| "planned".to_owned()),
-                tags: params.tags,
-                dependencies: params.dependencies,
-                stages: params.stages,
-            };
-            Self::tool_result(tasks::save(&self.library_root, draft, None, None))
+            Self::tool_result(tasks::create_document(
+                &self.library_root,
+                &params.parent_path,
+                &params.title,
+            ))
         }
 
         #[tool(
-            description = "Update the supplied fields of an existing task. Use expected_revision from list_tasks to protect concurrent edits. Returns the stored task and its new revision."
+            description = "Read one task document by library-relative path, including its title, body, ordered sections, local item IDs, statuses, tags, prerequisites, and current revision."
         )]
-        fn update_task(&self, Parameters(params): Parameters<UpdateTaskParams>) -> String {
+        fn read_task(&self, Parameters(params): Parameters<TaskPathParams>) -> String {
+            Self::tool_result(tasks::get_document(&self.library_root, &params.task_path))
+        }
+
+        #[tool(
+            description = "Add an ordered section to one task document. expected_revision is required and the returned document contains the new section and revision."
+        )]
+        fn add_task_section(
+            &self,
+            Parameters(params): Parameters<TaskSectionMutationParams>,
+        ) -> String {
+            Self::tool_result(tasks::add_section(
+                &self.library_root,
+                &params.task_path,
+                &params.title,
+                Some(&params.expected_revision),
+            ))
+        }
+
+        #[tool(
+            description = "Create an item in one task document section. Returns the assigned local item ID, all document sections, and the new revision."
+        )]
+        fn create_task_item(&self, Parameters(params): Parameters<CreateTaskItemParams>) -> String {
+            Self::tool_result(tasks::save_item(
+                &self.library_root,
+                &params.task_path,
+                &params.section_id,
+                tasks::TaskItem {
+                    id: String::new(),
+                    title: params.title,
+                    status: params.status.unwrap_or_else(|| "planned".to_owned()),
+                    tags: params.tags,
+                    prerequisites: params.prerequisites,
+                },
+                Some(&params.expected_revision),
+            ))
+        }
+
+        #[tool(
+            description = "Partially update one task item. Omitted title, tags, and prerequisites are preserved; a status-only patch cannot erase them. Returns the complete document and new revision."
+        )]
+        fn update_task_item(&self, Parameters(params): Parameters<UpdateTaskItemParams>) -> String {
             Self::tool_result((|| {
-                let mut draft = tasks::board(&self.library_root)?
-                    .tasks
-                    .into_iter()
-                    .find(|task| task.id == params.id)
-                    .ok_or_else(|| format!("Unknown task: {}", params.id))?
-                    .draft;
-                if let Some(title) = params.title {
-                    draft.title = title;
-                }
-                if let Some(phase) = params.phase {
-                    draft.phase = phase;
-                }
-                if let Some(status) = params.status {
-                    draft.status = status;
-                }
-                if let Some(tags) = params.tags {
-                    draft.tags = tags;
-                }
-                if let Some(dependencies) = params.dependencies {
-                    draft.dependencies = dependencies;
-                }
-                if let Some(stages) = params.stages {
-                    draft.stages = stages;
-                }
-                tasks::save(
+                let document = tasks::get_document(&self.library_root, &params.task_path)?;
+                let existing = document
+                    .sections
+                    .iter()
+                    .find(|section| section.id == params.section_id)
+                    .and_then(|section| section.items.iter().find(|item| item.id == params.item_id))
+                    .cloned()
+                    .ok_or_else(|| format!("Unknown task item: {}", params.item_id))?;
+                let item = tasks::TaskItem {
+                    id: existing.id,
+                    title: params.title.unwrap_or(existing.title),
+                    status: params.status.unwrap_or(existing.status),
+                    tags: params.tags.unwrap_or(existing.tags),
+                    prerequisites: params.prerequisites.unwrap_or(existing.prerequisites),
+                };
+                tasks::save_item(
                     &self.library_root,
-                    draft,
-                    Some(&params.id),
+                    &params.task_path,
+                    &params.section_id,
+                    item,
                     Some(&params.expected_revision),
                 )
             })())
+        }
+
+        #[tool(
+            description = "Delete one item from one task document section, removing its prerequisite links inside that document. expected_revision is required."
+        )]
+        fn delete_task_item(&self, Parameters(params): Parameters<DeleteTaskItemParams>) -> String {
+            Self::tool_result(tasks::delete_item(
+                &self.library_root,
+                &params.task_path,
+                &params.section_id,
+                &params.item_id,
+                Some(&params.expected_revision),
+            ))
+        }
+
+        #[tool(
+            description = "Delete one section and its items from one task document, removing prerequisite links to those items only within that document. expected_revision is required."
+        )]
+        fn delete_task_section(
+            &self,
+            Parameters(params): Parameters<DeleteTaskSectionParams>,
+        ) -> String {
+            Self::tool_result(tasks::delete_section(
+                &self.library_root,
+                &params.task_path,
+                &params.section_id,
+                Some(&params.expected_revision),
+            ))
         }
 
         #[tool(
@@ -3052,51 +3199,138 @@ pub mod mcp {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use serde_json::{json, Value};
+        use serde_json::Value;
 
         #[test]
-        fn task_status_patch_keeps_other_fields_and_rejects_stale_revision() {
+        fn task_documents_workflow_is_scoped_and_status_patch_preserves_fields() {
             let root = std::env::temp_dir().join(format!("selarite-mcp-test-{}", Uuid::new_v4()));
             fs::create_dir_all(root.join(SELARITE_DIRECTORY)).unwrap();
             fs::write(root.join(MARKER_FILE), "{}").unwrap();
+            fs::create_dir(root.join("Nested")).unwrap();
+            fs::write(
+                root.join("Note.md"),
+                "---\nid: note-1\ntitle: Note\ntags: []\nsubtopics: []\n---\n\n# Note\n",
+            )
+            .unwrap();
             let server = SelariteMcp::new(root.clone());
-            let name = "NPC";
-            let result =
-                server.add_task_phase(Parameters(AddTaskPhaseParams { name: name.into() }));
-            assert_eq!(
-                serde_json::from_str::<Value>(&result).unwrap()["phase"],
-                name
-            );
             let created: Value =
                 serde_json::from_str(&server.create_task(Parameters(CreateTaskParams {
+                    parent_path: String::new(),
                     title: "Work schedules".into(),
-                    phase: name.into(),
-                    status: None,
-                    tags: vec!["simulation".into()],
-                    dependencies: Vec::new(),
-                    stages: vec![tasks::TaskStage {
-                        title: "Implement".into(),
-                        done: false,
-                    }],
                 })))
                 .unwrap();
-            let patch = json!({
-                "id": created["id"], "expected_revision": created["revision"], "status": "done"
-            });
-            let update =
-                || server.update_task(Parameters(serde_json::from_value(patch.clone()).unwrap()));
-            let updated: Value = serde_json::from_str(&update()).unwrap();
-            assert_eq!(updated["status"], "done");
-            assert_eq!(updated["tags"], json!(["simulation"]));
+            let task_path = created["path"].as_str().unwrap().to_owned();
+            let section: Value = serde_json::from_str(&server.add_task_section(Parameters(
+                TaskSectionMutationParams {
+                    task_path: task_path.clone(),
+                    title: "NPC".into(),
+                    expected_revision: created["revision"].as_str().unwrap().into(),
+                },
+            )))
+            .unwrap();
+            let section_id = section["sections"][0]["id"].as_str().unwrap().to_owned();
+            let first: Value =
+                serde_json::from_str(&server.create_task_item(Parameters(CreateTaskItemParams {
+                    task_path: task_path.clone(),
+                    section_id: section_id.clone(),
+                    title: "Implement".into(),
+                    status: None,
+                    tags: vec!["simulation".into()],
+                    prerequisites: Vec::new(),
+                    expected_revision: section["revision"].as_str().unwrap().into(),
+                })))
+                .unwrap();
+            let first_id = first["sections"][0]["items"][0]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let second: Value =
+                serde_json::from_str(&server.create_task_item(Parameters(CreateTaskItemParams {
+                    task_path: task_path.clone(),
+                    section_id: section_id.clone(),
+                    title: "Review".into(),
+                    status: None,
+                    tags: vec!["simulation".into()],
+                    prerequisites: vec![first_id],
+                    expected_revision: first["revision"].as_str().unwrap().into(),
+                })))
+                .unwrap();
+            let second_id = second["sections"][0]["items"][1]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let updated: Value =
+                serde_json::from_str(&server.update_task_item(Parameters(UpdateTaskItemParams {
+                    task_path: task_path.clone(),
+                    section_id: section_id.clone(),
+                    item_id: second_id.clone(),
+                    expected_revision: second["revision"].as_str().unwrap().into(),
+                    title: None,
+                    status: Some("done".into()),
+                    tags: None,
+                    prerequisites: None,
+                })))
+                .unwrap();
+            assert_eq!(updated["sections"][0]["items"][1]["status"], "done");
             assert_eq!(
-                updated["stages"],
-                json!([{ "title": "Implement", "done": false }])
+                updated["sections"][0]["items"][1]["tags"],
+                serde_json::json!(["simulation"])
             );
-            assert_eq!(updated["title"], created["title"]);
-            let stale: Value = serde_json::from_str(&update()).unwrap();
+            assert_eq!(
+                updated["sections"][0]["items"][1]["prerequisites"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            let stale: Value =
+                serde_json::from_str(&server.update_task_item(Parameters(UpdateTaskItemParams {
+                    task_path: task_path.clone(),
+                    section_id: section_id.clone(),
+                    item_id: second_id,
+                    expected_revision: second["revision"].as_str().unwrap().into(),
+                    title: None,
+                    status: Some("active".into()),
+                    tags: None,
+                    prerequisites: None,
+                })))
+                .unwrap();
             assert!(stale["error"].is_string());
-            let board: Value = serde_json::from_str(&server.list_tasks()).unwrap();
-            assert_eq!(board["tasks"], json!([updated]));
+
+            let nested: Value =
+                serde_json::from_str(&server.create_task(Parameters(CreateTaskParams {
+                    parent_path: "Nested".into(),
+                    title: "Other plan".into(),
+                })))
+                .unwrap();
+            assert_eq!(nested["path"], "Nested/Other plan.md");
+            let listed: Value = serde_json::from_str(&server.list_tasks()).unwrap();
+            assert_eq!(listed.as_array().unwrap().len(), 2);
+            let notes: Value = serde_json::from_str(&server.list_notes()).unwrap();
+            assert_eq!(notes.as_array().unwrap().len(), 1);
+            assert_eq!(notes[0]["path"], "Note.md");
+
+            let deleted_item: Value = serde_json::from_str(
+                &server.delete_task_item(Parameters(DeleteTaskItemParams {
+                    task_path: task_path.clone(),
+                    section_id: section_id.clone(),
+                    item_id: updated["sections"][0]["items"][1]["id"]
+                        .as_str()
+                        .unwrap()
+                        .into(),
+                    expected_revision: updated["revision"].as_str().unwrap().into(),
+                })),
+            )
+            .unwrap();
+            let deleted_section: Value = serde_json::from_str(&server.delete_task_section(
+                Parameters(DeleteTaskSectionParams {
+                    task_path,
+                    section_id,
+                    expected_revision: deleted_item["revision"].as_str().unwrap().into(),
+                }),
+            ))
+            .unwrap();
+            assert!(deleted_section["sections"].as_array().unwrap().is_empty());
             fs::remove_dir_all(root).unwrap();
         }
     }
@@ -3149,10 +3383,15 @@ pub fn run() {
             reveal_in_finder,
             git_overview,
             mcp_connection_config,
-            tasks::task_board,
-            tasks::add_task_phase,
-            tasks::delete_task_phase,
-            tasks::save_task,
+            tasks::list_task_documents,
+            tasks::get_task_document,
+            tasks::create_task_document,
+            tasks::add_task_section,
+            tasks::save_task_item,
+            tasks::delete_task_section,
+            tasks::delete_task_item,
+            tasks::rename_task_document,
+            tasks::delete_task_document,
             list_flashcards,
             create_flashcard,
             update_flashcard,
@@ -3458,6 +3697,38 @@ mod tests {
             "fusion.md",
             &mut HashSet::new()
         ));
+    }
+
+    #[test]
+    fn tree_types_task_files_but_note_walkers_exclude_them() {
+        let path = temporary_library_path();
+        fs::create_dir_all(&path).expect("create library folder");
+        fs::write(path.join(MARKER_FILE), "{}").expect("write marker");
+        let note = write_test_note(&path, "Note.md", "Note");
+        let task = tasks::create_document(&path, "", "Plan").expect("create task");
+
+        let tree = entry_tree(&path, &path).expect("read tree");
+        let kinds = tree
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry.kind.as_str()))
+            .collect::<HashMap<_, _>>();
+        assert_eq!(kinds.get(note.path.as_str()), Some(&"note"));
+        assert_eq!(kinds.get(task.path.as_str()), Some(&"task"));
+
+        rebuild_library_index(&path).expect("rebuild note index");
+        let summaries = indexed_summaries(&path).expect("read note summaries");
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].path, note.path);
+        let mut recent = Vec::new();
+        collect_recent_notes(&path, &mut recent).expect("read recent notes");
+        assert_eq!(recent.len(), 1);
+        assert_eq!(
+            recent[0].0.strip_prefix(&path).unwrap(),
+            Path::new(&note.path)
+        );
+        assert!(read_note_from_library(&path, &task.path).is_err());
+
+        fs::remove_dir_all(path).expect("remove test directory");
     }
 
     #[test]

@@ -1,102 +1,30 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
 };
 
-use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{inspect_library_path, MARKER_FILE, SELARITE_DIRECTORY};
 
-#[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
-pub struct TaskStage {
-    pub title: String,
-    #[serde(default)]
-    pub done: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(super) struct TaskDraft {
-    pub title: String,
-    pub phase: String,
-    pub status: String,
-    pub tags: Vec<String>,
-    pub dependencies: Vec<String>,
-    /// Ordered per-task checklist. Missing in legacy Markdown means no stages.
-    #[serde(default)]
-    pub stages: Vec<TaskStage>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(super) struct TaskRevision {
-    pub id: String,
-    pub revision: String,
-}
-
-#[derive(Debug, Serialize)]
-pub(super) struct Task {
-    pub id: String,
-    pub revision: String,
-    #[serde(flatten)]
-    pub draft: TaskDraft,
-}
-
-#[derive(Serialize)]
-pub(super) struct TaskBoard {
-    pub phases: Vec<String>,
-    pub tasks: Vec<Task>,
-}
-
-// Unknown frontmatter values and the entire Markdown body survive edits in Selarite.
-#[derive(Deserialize, Serialize)]
-struct Header {
-    #[serde(flatten)]
-    draft: TaskDraft,
-    #[serde(flatten)]
-    extra: BTreeMap<String, toml::Value>,
-}
-
 fn io_error(error: std::io::Error) -> String {
     format!("Could not access task files: {error}")
-}
-
-fn directory(root: &Path, create: bool) -> Result<Option<PathBuf>, String> {
-    let mut path = root.to_owned();
-    for part in [SELARITE_DIRECTORY, "tasks"] {
-        path.push(part);
-        if create {
-            match fs::create_dir(&path) {
-                Ok(()) => (),
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
-                Err(e) => return Err(io_error(e)),
-            }
-        }
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_dir() => (),
-            Ok(_) => return Err(format!("Expected a directory at {}.", path.display())),
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(io_error(e)),
-        }
-    }
-    Ok(Some(path))
 }
 
 fn regular_file(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => Ok(true),
         Ok(_) => Err(format!("Expected a regular file at {}.", path.display())),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io_error(e)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(io_error(error)),
     }
 }
 
 fn library_marker(root: &Path) -> Result<File, String> {
-    // The marker is stable for the lifetime of the library. Desktop and MCP lock
-    // the same inode even when task files are atomically replaced.
     let path = root.join(MARKER_FILE);
     if !regular_file(&path)? {
         return Err("Missing library marker.".into());
@@ -118,112 +46,144 @@ fn write_atomic(path: &Path, data: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn phases(dir: &Path) -> Result<Vec<String>, String> {
-    let path = dir.join("phases.json");
-    if !regular_file(&path)? {
-        return Ok(Vec::new());
-    }
-    serde_json::from_str(&fs::read_to_string(path).map_err(io_error)?)
-        .map_err(|error| format!("Could not read task phases: {error}"))
+fn revision(content: &str) -> String {
+    format!("{:x}", Sha256::digest(content.as_bytes()))
 }
 
-#[derive(Deserialize, Serialize)]
-struct DeleteManifest {
-    phases_before: String,
-    files_before: BTreeMap<String, String>,
+// Unified task documents
+// ---------------------------------------------------------------------------
+//
+// Task documents deliberately live beside notes.  The explicit TOML
+// discriminator is what keeps a task out of note indexing, links and
+// flashcards; a filename or directory convention is not part of the format.
+
+const TASK_KIND: &str = "task";
+
+fn default_task_status() -> String {
+    "planned".to_owned()
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskItem {
     #[serde(default)]
-    completed: bool,
+    pub id: String,
+    pub title: String,
+    #[serde(default = "default_task_status")]
+    pub status: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub prerequisites: Vec<String>,
 }
 
-fn valid_task_filename(name: &str) -> bool {
-    name.strip_suffix(".md").and_then(parse_id).is_some()
-}
-
-fn valid_manifest_filename(name: &str) -> bool {
-    name.starts_with(".delete-") && name.ends_with(".json")
-}
-
-fn validate_manifest(manifest: &DeleteManifest) -> Result<(), String> {
-    let phases: Vec<String> = serde_json::from_str(&manifest.phases_before)
-        .map_err(|_| "Invalid task transaction journal.".to_owned())?;
-    if phases.iter().any(|phase| phase.contains('\0')) {
-        return Err("Invalid task transaction journal.".into());
-    }
-    for (name, content) in &manifest.files_before {
-        if !valid_task_filename(name) || content.contains('\0') {
-            return Err("Invalid task transaction journal.".into());
-        }
-        read_markdown(content).map_err(|_| "Invalid task transaction journal.".to_owned())?;
-    }
-    Ok(())
-}
-
-fn restore_manifest(dir: &Path, manifest: &DeleteManifest) -> Result<(), String> {
-    validate_manifest(manifest)?;
-    if let Ok(metadata) = fs::symlink_metadata(dir.join("phases.json")) {
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
-            return Err("Expected a regular phases file.".into());
+impl Default for TaskItem {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            title: String::new(),
+            status: default_task_status(),
+            tags: Vec::new(),
+            prerequisites: Vec::new(),
         }
     }
-    write_atomic(&dir.join("phases.json"), &manifest.phases_before)?;
-    for (name, content) in &manifest.files_before {
-        let path = dir.join(name);
-        if let Ok(metadata) = fs::symlink_metadata(&path) {
-            if metadata.file_type().is_symlink() || !metadata.is_file() {
-                return Err(format!(
-                    "Expected a regular task file at {}.",
-                    path.display()
-                ));
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskSection {
+    #[serde(default)]
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub items: Vec<TaskItem>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskFileHeader {
+    #[serde(default)]
+    kind: String,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    type_discriminator: Option<String>,
+    title: String,
+    #[serde(default)]
+    sections: Vec<TaskSection>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, toml::Value>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskDocument {
+    pub path: String,
+    pub title: String,
+    pub revision: String,
+    pub sections: Vec<TaskSection>,
+    /// Markdown outside the task frontmatter. This is not interpreted by the
+    /// storage layer and is retained byte-for-byte across metadata edits.
+    pub body: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskDocumentSummary {
+    pub path: String,
+    pub title: String,
+    pub revision: String,
+    pub section_count: usize,
+    pub item_count: usize,
+}
+
+fn task_relative_path(value: &str) -> Result<PathBuf, String> {
+    let path = Path::new(value);
+    if path.as_os_str().is_empty()
+        || path.components().any(|component| {
+            let std::path::Component::Normal(name) = component else {
+                return true;
+            };
+            let name = name.to_string_lossy();
+            matches!(
+                name.to_ascii_lowercase().as_str(),
+                ".git" | ".selarite" | ".localnotes" | ".ds_store"
+            )
+        })
+        || path
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        || path
+            .extension()
+            .is_none_or(|extension| !extension.eq_ignore_ascii_case("md"))
+    {
+        return Err("The task document path must be a Markdown file inside the library.".into());
+    }
+    Ok(path.to_owned())
+}
+
+fn checked_task_path(root: &Path, relative: &Path) -> Result<PathBuf, String> {
+    let mut current = root.to_owned();
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err("The task document path must stay inside the library.".into());
+        };
+        let lowered = name.to_string_lossy().to_ascii_lowercase();
+        if matches!(
+            lowered.as_str(),
+            ".git" | ".selarite" | ".localnotes" | ".ds_store"
+        ) {
+            return Err("Task document paths cannot target Selarite or system folders.".into());
+        }
+        current.push(name);
+        if let Ok(metadata) = fs::symlink_metadata(&current) {
+            if metadata.file_type().is_symlink() {
+                return Err("Task document paths cannot cross symbolic links.".into());
             }
         }
-        write_atomic(&path, content)?;
     }
-    Ok(())
+    Ok(current)
 }
 
-/// Recover a journal left by a crashed section deletion. Journals are accepted
-/// only from the task directory and only for valid task filenames; this keeps
-/// Git-provided files from turning recovery into an arbitrary file operation.
-fn recover_transactions(dir: &Path) -> Result<(), String> {
-    for entry in fs::read_dir(dir).map_err(io_error)? {
-        let path = entry.map_err(io_error)?.path();
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if !valid_manifest_filename(name) {
-            continue;
-        }
-        if !regular_file(&path)? {
-            return Err(format!(
-                "Expected a regular transaction journal at {}.",
-                path.display()
-            ));
-        }
-        let source = fs::read_to_string(&path).map_err(io_error)?;
-        let manifest: DeleteManifest = serde_json::from_str(&source)
-            .map_err(|_| "Invalid task transaction journal.".to_owned())?;
-        validate_manifest(&manifest)?;
-        if !manifest.completed {
-            restore_manifest(dir, &manifest)?;
-        }
-        // The state is already recovered/committed at this point. A failed
-        // journal cleanup must not make a valid board unreadable; the marker
-        // can be retried on the next locked operation.
-        let _ = fs::remove_file(&path);
-    }
-    Ok(())
-}
-
-fn visible_phases(phases: &[String]) -> Vec<String> {
-    phases
-        .iter()
-        .filter(|phase| !phase.is_empty())
-        .cloned()
-        .collect()
-}
-
-fn read_markdown(content: &str) -> Result<(Header, &str), String> {
-    // Keep the body byte-for-byte, including blank lines and Windows line endings.
+fn task_body_and_header(content: &str) -> Result<(TaskFileHeader, &str), String> {
     let (opening, rest) = content
         .split_once('\n')
         .ok_or("Missing task frontmatter.")?;
@@ -233,8 +193,11 @@ fn read_markdown(content: &str) -> Result<(Header, &str), String> {
     let mut offset = 0;
     for line in rest.split_inclusive('\n') {
         if line.trim_end() == "+++" {
-            let header = toml::from_str(&rest[..offset])
+            let header: TaskFileHeader = toml::from_str(&rest[..offset])
                 .map_err(|error| format!("Invalid task frontmatter: {error}"))?;
+            if header.kind != TASK_KIND && header.type_discriminator.as_deref() != Some(TASK_KIND) {
+                return Err("This Markdown file is not a task document.".into());
+            }
             return Ok((header, &rest[offset + line.len()..]));
         }
         offset += line.len();
@@ -242,402 +205,585 @@ fn read_markdown(content: &str) -> Result<(Header, &str), String> {
     Err("Unclosed task frontmatter.".into())
 }
 
-fn revision(content: &str) -> String {
-    format!("{:x}", Sha256::digest(content.as_bytes()))
+/// Fast, non-mutating discriminator used by tree/index/note walkers.
+pub(super) fn is_task_document_source(content: &str) -> bool {
+    task_body_and_header(content).is_ok()
 }
 
-fn parse_id(id: &str) -> Option<(u32, u32)> {
-    let (phase, number) = id.strip_prefix('P')?.split_once('-')?;
-    if ![phase, number]
-        .iter()
-        .all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit()))
-    {
-        return None;
+/// A malformed task file must not be silently reclassified as a note. This is
+/// intentionally a conservative check used only by discovery walkers: a
+/// readable task still goes through the typed parser above.
+pub(super) fn is_task_document_candidate_source(content: &str) -> bool {
+    if !content.starts_with("+++\n") && !content.starts_with("+++\r\n") {
+        return false;
     }
-    Some((phase.parse().ok()?, number.parse().ok()?))
-}
-
-fn read_board(dir: &Path) -> Result<TaskBoard, String> {
-    let phases = visible_phases(&phases(dir)?);
-    let mut tasks = Vec::new();
-    for entry in fs::read_dir(dir).map_err(io_error)? {
-        let path = entry.map_err(io_error)?.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("md") {
-            continue;
-        }
-        let id = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .ok_or("Invalid task filename.")?;
-        parse_id(id).ok_or_else(|| format!("Invalid task ID: {id}"))?;
-        if !regular_file(&path)? {
-            continue;
-        }
-        let source = fs::read_to_string(&path).map_err(io_error)?;
-        let (header, _) = read_markdown(&source).map_err(|e| format!("{id}: {e}"))?;
-        validate_fields(&header.draft, &phases)?;
-        tasks.push(Task {
-            id: id.to_owned(),
-            revision: revision(&source),
-            draft: header.draft,
-        });
-    }
-    tasks.sort_by_key(|t| parse_id(&t.id));
-    Ok(TaskBoard { tasks, phases })
-}
-
-pub(super) fn board(root: &Path) -> Result<TaskBoard, String> {
-    let marker = library_marker(root)?;
-    // Reads also take the library lock because they may recover a journal left
-    // by an interrupted multi-file delete before exposing the board.
-    marker.lock().map_err(io_error)?;
-    match directory(root, false)? {
-        Some(dir) => {
-            recover_transactions(&dir)?;
-            read_board(&dir)
-        }
-        None => Ok(TaskBoard {
-            tasks: Vec::new(),
-            phases: Vec::new(),
-        }),
-    }
-}
-
-pub(super) fn add_phase(root: &Path, name: &str) -> Result<(), String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err("Enter a section name.".into());
-    }
-    let marker = library_marker(root)?;
-    marker.lock().map_err(io_error)?;
-    let dir = directory(root, true)?.ok_or("Missing tasks directory.")?;
-    recover_transactions(&dir)?;
-    let mut phases = phases(&dir)?;
-    if phases
-        .iter()
-        .filter(|phase| !phase.is_empty())
-        .any(|phase| phase.to_lowercase() == name.to_lowercase())
-    {
-        return Err("This section already exists.".into());
-    }
-    phases.push(name.to_owned());
-    write_atomic(
-        &dir.join("phases.json"),
-        &serde_json::to_string_pretty(&phases).map_err(|e| e.to_string())?,
-    )
-}
-
-#[allow(dead_code)]
-pub(super) fn delete_phase(root: &Path, name: &str) -> Result<(), String> {
-    delete_phase_with_expected(root, name, &[])
-}
-
-pub(super) fn delete_phase_with_expected(
-    root: &Path,
-    name: &str,
-    expected_tasks: &[TaskRevision],
-) -> Result<(), String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err("Enter a section name.".into());
-    }
-    let marker = library_marker(root)?;
-    marker.lock().map_err(io_error)?;
-    let dir = directory(root, false)?.ok_or("This library has no task sections.")?;
-    recover_transactions(&dir)?;
-    let mut phase_names = phases(&dir)?;
-    let index = phase_names
-        .iter()
-        .position(|phase| phase == name)
-        .ok_or("This section no longer exists.")?;
-    let board = read_board(&dir)?;
-    let section_tasks = board
-        .tasks
-        .iter()
-        .filter(|task| task.draft.phase == name)
+    let frontmatter = content
+        .lines()
+        .skip(1)
+        .take_while(|line| line.trim_end() != "+++")
         .collect::<Vec<_>>();
-    let mut expected = expected_tasks
-        .iter()
-        .map(|task| (task.id.as_str(), task.revision.as_str()))
-        .collect::<Vec<_>>();
-    expected.sort_unstable();
-    let mut actual = section_tasks
-        .iter()
-        .map(|task| (task.id.as_str(), task.revision.as_str()))
-        .collect::<Vec<_>>();
-    actual.sort_unstable();
-    if expected != actual {
-        return Err(
-            "This section changed. Refresh it and confirm deletion again before continuing.".into(),
-        );
-    }
-
-    let deleted_ids = section_tasks
-        .iter()
-        .map(|task| task.id.as_str())
-        .collect::<HashSet<_>>();
-    let mut files_before = BTreeMap::new();
-    let mut dependency_updates = BTreeMap::new();
-    for task in &board.tasks {
-        if task.draft.phase == name
-            || task
-                .draft
-                .dependencies
-                .iter()
-                .any(|dependency| deleted_ids.contains(dependency.as_str()))
-        {
-            let filename = format!("{}.md", task.id);
-            let path = dir.join(&filename);
-            if !regular_file(&path)? {
-                return Err(format!(
-                    "Expected a regular task file at {}.",
-                    path.display()
-                ));
-            }
-            let source = fs::read_to_string(&path).map_err(io_error)?;
-            files_before.insert(filename, source.clone());
-            if task.draft.phase != name {
-                let (mut header, body) = read_markdown(&source)?;
-                let original_len = header.draft.dependencies.len();
-                header
-                    .draft
-                    .dependencies
-                    .retain(|dependency| !deleted_ids.contains(dependency.as_str()));
-                if header.draft.dependencies.len() != original_len {
-                    let fields = toml::to_string_pretty(&header)
-                        .map_err(|error| format!("Could not encode task: {error}"))?;
-                    dependency_updates.insert(
-                        format!("{}.md", task.id),
-                        format!("+++\n{fields}+++\n{body}"),
-                    );
-                }
-            }
-        }
-    }
-    phase_names[index].clear();
-    let phases_before = serde_json::to_string_pretty(&phases(&dir)?).map_err(|e| e.to_string())?;
-    let manifest_path = dir.join(format!(".delete-{}.json", Uuid::new_v4()));
-    let mut manifest = DeleteManifest {
-        phases_before,
-        files_before,
-        completed: false,
-    };
-    let journal = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
-    // Nothing has been changed before this journal is durably installed.
-    write_atomic(&manifest_path, &journal)?;
-
-    let commit = (|| {
-        for (filename, content) in &dependency_updates {
-            write_atomic(&dir.join(filename), content)?;
-        }
-        write_atomic(
-            &dir.join("phases.json"),
-            &serde_json::to_string_pretty(&phase_names).map_err(|e| e.to_string())?,
-        )?;
-        for task in &section_tasks {
-            let path = dir.join(format!("{}.md", task.id));
-            if fs::symlink_metadata(&path)
-                .map_err(io_error)?
-                .file_type()
-                .is_symlink()
-            {
-                return Err(format!(
-                    "Expected a regular task file at {}.",
-                    path.display()
-                ));
-            }
-            fs::remove_file(path).map_err(io_error)?;
-        }
-        manifest.completed = true;
-        write_atomic(
-            &manifest_path,
-            &serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?,
-        )?;
-        Ok(())
-    })();
-    match commit {
-        Ok(()) => {
-            // The completed journal is intentionally removed only after all
-            // files are committed. If unlink fails, the next locked read will
-            // clean it up without rolling back a completed user action.
-            let _ = fs::remove_file(&manifest_path);
-            Ok(())
-        }
-        Err(error) => {
-            if let Err(recovery_error) = restore_manifest(&dir, &manifest) {
-                return Err(format!("{error} Recovery also failed: {recovery_error}"));
-            }
-            let _ = fs::remove_file(&manifest_path);
-            Err(error)
-        }
-    }
-}
-
-fn validate_fields(draft: &TaskDraft, phases: &[String]) -> Result<(), String> {
-    if draft.title.trim().is_empty() {
-        return Err("Enter a task title.".into());
-    }
-    if !phases.contains(&draft.phase) {
-        return Err("Choose an existing section.".into());
-    }
-    if !matches!(
-        draft.status.as_str(),
-        "discussion" | "planned" | "active" | "done"
-    ) {
-        return Err(format!("Unknown task status: {}", draft.status));
-    }
-    if draft
-        .stages
-        .iter()
-        .any(|stage| stage.title.trim().is_empty())
-    {
-        return Err("Stage titles cannot be empty.".into());
-    }
-    Ok(())
-}
-
-fn validate_dependencies(tasks: &[Task], id: &str, dependencies: &[String]) -> Result<(), String> {
-    let mut seen = HashSet::new();
-    let mut pending = dependencies.iter().collect::<Vec<_>>();
-    while let Some(dependency) = pending.pop() {
-        if dependency == id {
-            return Err("A task cannot depend on itself, even indirectly.".into());
-        }
-        if !seen.insert(dependency) {
-            continue;
-        }
-        let other = tasks
-            .iter()
-            .find(|t| &t.id == dependency)
-            .ok_or_else(|| format!("Unknown task dependency: {dependency}"))?;
-        pending.extend(&other.draft.dependencies);
-    }
-    Ok(())
-}
-
-pub(super) fn save(
-    root: &Path,
-    mut draft: TaskDraft,
-    id: Option<&str>,
-    expected_revision: Option<&str>,
-) -> Result<Task, String> {
-    let marker = library_marker(root)?;
-    marker.lock().map_err(io_error)?;
-    let dir = directory(root, false)?.ok_or("Create a section first.")?;
-    recover_transactions(&dir)?;
-    let stored_phases = phases(&dir)?;
-    let board = read_board(&dir)?;
-    draft.title = draft.title.trim().to_owned();
-    validate_fields(&draft, &visible_phases(&stored_phases))?;
-    let mut seen = HashSet::new();
-    draft.tags = draft
-        .tags
-        .into_iter()
-        .map(|t| t.trim().trim_start_matches('#').trim().to_owned())
-        .filter(|t| !t.is_empty() && seen.insert(t.to_lowercase()))
-        .collect();
-    seen.clear();
-    draft.dependencies.retain(|id| seen.insert(id.clone()));
-    draft.stages = draft
-        .stages
-        .into_iter()
-        .map(|mut stage| {
-            stage.title = stage.title.trim().to_owned();
-            stage
-        })
-        .collect();
-    let (id, extra, body) = if let Some(id) = id {
-        let current = board
-            .tasks
-            .iter()
-            .find(|task| task.id == id)
-            .ok_or("Task no longer exists.")?;
-        let content = fs::read_to_string(dir.join(format!("{id}.md"))).map_err(io_error)?;
-        if expected_revision != Some(&current.revision) || revision(&content) != current.revision {
-            return Err("Task changed. Refresh the dashboard before saving.".into());
-        }
-        let (header, body) = read_markdown(&content)?;
-        (current.id.clone(), header.extra, body.to_owned())
-    } else {
-        if expected_revision.is_some() {
-            return Err("A new task has no revision.".into());
-        }
-        let phase_number = stored_phases
-            .iter()
-            .position(|p| p == &draft.phase)
-            .ok_or("Unknown section.")? as u32;
-        let highest = board
-            .tasks
-            .iter()
-            .filter_map(|task| parse_id(&task.id))
-            .filter(|(p, _)| *p == phase_number)
-            .map(|(_, n)| n)
-            .max()
-            .unwrap_or(0);
-        let next = highest.checked_add(1).ok_or("Task ID limit reached.")?;
-        (
-            format!("P{phase_number}-{next:02}"),
-            BTreeMap::new(),
-            String::new(),
-        )
-    };
-    validate_dependencies(&board.tasks, &id, &draft.dependencies)?;
-    let header = Header { draft, extra };
-    let fields =
-        toml::to_string_pretty(&header).map_err(|e| format!("Could not encode task: {e}"))?;
-    let content = format!("+++\n{fields}+++\n{body}");
-    write_atomic(&dir.join(format!("{id}.md")), &content)?;
-    Ok(Task {
-        id,
-        revision: revision(&content),
-        draft: header.draft,
+    frontmatter.iter().any(|line| {
+        let Some((key, value)) = line.split_once('=') else {
+            return false;
+        };
+        let value = value.trim();
+        matches!(key.trim(), "kind" | "type")
+            && (value.starts_with("\"task\"") || value.starts_with("'task'"))
     })
 }
 
-fn task_root(path: &str) -> Result<&Path, String> {
-    let root = Path::new(path);
-    if inspect_library_path(root)?.kind != "valid" {
+pub(super) fn is_task_document_file(path: &Path) -> Result<bool, String> {
+    if path
+        .extension()
+        .is_none_or(|extension| !extension.eq_ignore_ascii_case("md"))
+    {
+        return Ok(false);
+    }
+    let metadata = fs::symlink_metadata(path).map_err(io_error)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Ok(false);
+    }
+    Ok(is_task_document_source(
+        &fs::read_to_string(path).map_err(io_error)?,
+    ))
+}
+
+fn normalize_task_item(item: &mut TaskItem) -> Result<(), String> {
+    item.title = item.title.trim().to_owned();
+    if item.title.is_empty() {
+        return Err("Enter an item title.".into());
+    }
+    item.status = item.status.trim().to_owned();
+    if item.status.is_empty() {
+        return Err("Choose an item status.".into());
+    }
+    let mut seen = HashSet::new();
+    item.tags = item
+        .tags
+        .drain(..)
+        .map(|tag| tag.trim().trim_start_matches('#').trim().to_owned())
+        .filter(|tag| !tag.is_empty() && seen.insert(tag.to_lowercase()))
+        .collect();
+    seen.clear();
+    item.prerequisites
+        .retain(|id| !id.is_empty() && seen.insert(id.clone()));
+    Ok(())
+}
+
+fn next_local_id(prefix: &str, used: &HashSet<String>) -> String {
+    let mut number = 1u32;
+    loop {
+        let candidate = format!("{prefix}{number:02}");
+        if !used.contains(&candidate) {
+            return candidate;
+        }
+        number = number.saturating_add(1);
+    }
+}
+
+fn normalize_task_document(header: &mut TaskFileHeader, generate_ids: bool) -> Result<(), String> {
+    header.title = header.title.trim().to_owned();
+    if header.title.is_empty() {
+        return Err("Enter a task document title.".into());
+    }
+    let mut sections = HashSet::new();
+    let mut items = HashSet::new();
+    for section in &mut header.sections {
+        section.title = section.title.trim().to_owned();
+        if section.title.is_empty() {
+            return Err("Section titles cannot be empty.".into());
+        }
+        if section.id.is_empty() {
+            if generate_ids {
+                section.id = next_local_id("S", &sections);
+            } else {
+                return Err("Task sections must have local IDs.".into());
+            }
+        }
+        if !sections.insert(section.id.clone()) {
+            return Err("Task section IDs must be unique within a document.".into());
+        }
+        for item in &mut section.items {
+            if item.id.is_empty() {
+                if generate_ids {
+                    item.id = next_local_id("I", &items);
+                } else {
+                    return Err("Task items must have local IDs.".into());
+                }
+            }
+            if !items.insert(item.id.clone()) {
+                return Err("Task item IDs must be unique within a document.".into());
+            }
+            normalize_task_item(item)?;
+            if !matches!(
+                item.status.as_str(),
+                "discussion" | "planned" | "active" | "done"
+            ) {
+                return Err(format!("Unknown task item status: {}", item.status));
+            }
+        }
+    }
+    for section in &header.sections {
+        for item in &section.items {
+            if item.prerequisites.iter().any(|id| id == &item.id) {
+                return Err("An item cannot be its own prerequisite.".into());
+            }
+            if item.prerequisites.iter().any(|id| !items.contains(id)) {
+                return Err("A prerequisite must refer to an item in this document.".into());
+            }
+        }
+    }
+    let mut state = HashMap::new();
+    fn visit(
+        id: &str,
+        by_id: &HashMap<&str, &TaskItem>,
+        state: &mut HashMap<String, bool>,
+    ) -> Result<(), String> {
+        if state.get(id).copied() == Some(true) {
+            return Err("Task prerequisites cannot contain a cycle.".into());
+        }
+        if state.get(id).copied() == Some(false) {
+            return Ok(());
+        }
+        state.insert(id.to_owned(), true);
+        if let Some(item) = by_id.get(id) {
+            for prerequisite in &item.prerequisites {
+                visit(prerequisite, by_id, state)?;
+            }
+        }
+        state.insert(id.to_owned(), false);
+        Ok(())
+    }
+    let by_id = header
+        .sections
+        .iter()
+        .flat_map(|section| section.items.iter())
+        .map(|item| (item.id.as_str(), item))
+        .collect::<HashMap<_, _>>();
+    for id in by_id.keys() {
+        visit(id, &by_id, &mut state)?;
+    }
+    Ok(())
+}
+
+fn task_document_from_source(relative: &Path, source: &str) -> Result<TaskDocument, String> {
+    let (mut header, body) = task_body_and_header(source)?;
+    normalize_task_document(&mut header, false)?;
+    Ok(TaskDocument {
+        path: relative.to_string_lossy().into_owned(),
+        title: header.title,
+        revision: revision(source),
+        sections: header.sections,
+        body: body.to_owned(),
+    })
+}
+
+fn render_task_document(header: &TaskFileHeader, body: &str) -> Result<String, String> {
+    let fields = toml::to_string_pretty(header)
+        .map_err(|error| format!("Could not encode task document: {error}"))?;
+    Ok(format!("+++\n{fields}+++\n{body}"))
+}
+
+fn load_task_document(root: &Path, path: &str) -> Result<(PathBuf, TaskDocument, String), String> {
+    let relative = task_relative_path(path)?;
+    let file = checked_task_path(root, &relative)?;
+    if !regular_file(&file)? {
+        return Err("This task document no longer exists.".into());
+    }
+    let source = fs::read_to_string(&file).map_err(io_error)?;
+    if !is_task_document_source(&source) {
+        return Err("This Markdown file is not a task document.".into());
+    }
+    let document = task_document_from_source(&relative, &source)?;
+    Ok((file, document, source))
+}
+
+fn with_task_lock(root: &Path) -> Result<File, String> {
+    let marker = library_marker(root)?;
+    marker.lock().map_err(io_error)?;
+    Ok(marker)
+}
+
+fn task_root_from_path(path: &str) -> Result<PathBuf, String> {
+    let root = PathBuf::from(path);
+    if inspect_library_path(&root)?.kind != "valid" {
         return Err("This is not a Selarite library.".into());
     }
     Ok(root)
 }
 
-#[tauri::command]
-pub(super) fn task_board(path: String) -> Result<TaskBoard, String> {
-    board(task_root(&path)?)
+fn collect_task_documents(
+    root: &Path,
+    current: &Path,
+    output: &mut Vec<TaskDocumentSummary>,
+) -> Result<(), String> {
+    for entry in fs::read_dir(current).map_err(io_error)? {
+        let entry = entry.map_err(io_error)?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".git" || name == SELARITE_DIRECTORY || name == MARKER_FILE {
+            continue;
+        }
+        let file_type = entry.file_type().map_err(io_error)?;
+        if file_type.is_dir() {
+            collect_task_documents(root, &path, output)?;
+        } else if file_type.is_file()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            && is_task_document_file(&path)?
+        {
+            let relative = path.strip_prefix(root).unwrap_or(&path);
+            let source = fs::read_to_string(&path).map_err(io_error)?;
+            let document = task_document_from_source(relative, &source)?;
+            output.push(TaskDocumentSummary {
+                path: document.path,
+                title: document.title,
+                revision: document.revision,
+                section_count: document.sections.len(),
+                item_count: document
+                    .sections
+                    .iter()
+                    .map(|section| section.items.len())
+                    .sum(),
+            });
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn list_documents(root: &Path) -> Result<Vec<TaskDocumentSummary>, String> {
+    let _marker = with_task_lock(root)?;
+    let mut result = Vec::new();
+    collect_task_documents(root, root, &mut result)?;
+    result.sort_by(|left, right| left.path.to_lowercase().cmp(&right.path.to_lowercase()));
+    Ok(result)
+}
+
+pub(super) fn get_document(root: &Path, path: &str) -> Result<TaskDocument, String> {
+    let _marker = with_task_lock(root)?;
+    Ok(load_task_document(root, path)?.1)
+}
+
+pub(super) fn create_document(
+    root: &Path,
+    parent_path: &str,
+    title: &str,
+) -> Result<TaskDocument, String> {
+    let _marker = with_task_lock(root)?;
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("Enter a task document title.".into());
+    }
+    let name = super::safe_directory_name(title)?;
+    let parent = if parent_path.trim().is_empty() {
+        root.to_owned()
+    } else {
+        let relative = Path::new(parent_path);
+        if relative
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        {
+            return Err("The task document folder must stay inside the library.".into());
+        }
+        checked_task_path(root, relative)?
+    };
+    if !parent.is_dir() {
+        return Err("The selected task document folder no longer exists.".into());
+    }
+    let relative = parent
+        .join(format!("{name}.md"))
+        .strip_prefix(root)
+        .unwrap()
+        .to_owned();
+    let file = checked_task_path(root, &relative)?;
+    if file.exists() {
+        return Err(
+            "A note or task document with this title already exists in this folder.".into(),
+        );
+    }
+    let header = TaskFileHeader {
+        kind: TASK_KIND.to_owned(),
+        type_discriminator: None,
+        title: title.to_owned(),
+        sections: Vec::new(),
+        extra: BTreeMap::new(),
+    };
+    let source = render_task_document(&header, &format!("# {title}\n\n"))?;
+    super::write_atomic_no_replace(&file, &source)?;
+    task_document_from_source(&relative, &source)
+}
+
+fn update_document<F>(
+    root: &Path,
+    path: &str,
+    expected_revision: Option<&str>,
+    mutate: F,
+) -> Result<TaskDocument, String>
+where
+    F: FnOnce(&mut TaskFileHeader, &mut String) -> Result<(), String>,
+{
+    let _marker = with_task_lock(root)?;
+    let (file, old_document, source) = load_task_document(root, path)?;
+    if expected_revision.is_some_and(|expected| expected != old_document.revision) {
+        return Err("Task document changed. Refresh it before saving.".into());
+    }
+    let (mut header, body) = task_body_and_header(&source)?;
+    let mut body = body.to_owned();
+    mutate(&mut header, &mut body)?;
+    header.kind = TASK_KIND.to_owned();
+    normalize_task_document(&mut header, true)?;
+    let rendered = render_task_document(&header, &body)?;
+    write_atomic(&file, &rendered)?;
+    let relative = Path::new(path);
+    task_document_from_source(relative, &rendered)
+}
+
+pub(super) fn add_section(
+    root: &Path,
+    path: &str,
+    title: &str,
+    expected_revision: Option<&str>,
+) -> Result<TaskDocument, String> {
+    let title = title.trim().to_owned();
+    if title.is_empty() {
+        return Err("Enter a section title.".into());
+    }
+    update_document(root, path, expected_revision, move |header, _| {
+        header.sections.push(TaskSection {
+            id: String::new(),
+            title,
+            items: Vec::new(),
+        });
+        Ok(())
+    })
+}
+
+pub(super) fn save_item(
+    root: &Path,
+    path: &str,
+    section_id: &str,
+    mut item: TaskItem,
+    expected_revision: Option<&str>,
+) -> Result<TaskDocument, String> {
+    update_document(root, path, expected_revision, move |header, _| {
+        normalize_task_item(&mut item)?;
+        let section_index = header
+            .sections
+            .iter()
+            .position(|section| section.id == section_id)
+            .ok_or("This task section no longer exists.")?;
+        if item.id.is_empty() {
+            item.id = String::new();
+        } else {
+            // Saving an existing item may move it between sections. Remove the
+            // old occurrence before inserting the edited value in its target.
+            for section in &mut header.sections {
+                section
+                    .items
+                    .retain(|existing| existing.id != item.id || section.id == section_id);
+            }
+        }
+        if let Some(existing) = header.sections[section_index]
+            .items
+            .iter_mut()
+            .find(|existing| existing.id == item.id && !item.id.is_empty())
+        {
+            *existing = item;
+        } else {
+            header.sections[section_index].items.push(item);
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn delete_section(
+    root: &Path,
+    path: &str,
+    section_id: &str,
+    expected_revision: Option<&str>,
+) -> Result<TaskDocument, String> {
+    update_document(root, path, expected_revision, move |header, _| {
+        let index = header
+            .sections
+            .iter()
+            .position(|section| section.id == section_id)
+            .ok_or("This task section no longer exists.")?;
+        let removed = header.sections.remove(index);
+        let removed_ids = removed
+            .items
+            .into_iter()
+            .map(|item| item.id)
+            .collect::<HashSet<_>>();
+        for section in &mut header.sections {
+            for item in &mut section.items {
+                item.prerequisites.retain(|id| !removed_ids.contains(id));
+            }
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn delete_item(
+    root: &Path,
+    path: &str,
+    section_id: &str,
+    item_id: &str,
+    expected_revision: Option<&str>,
+) -> Result<TaskDocument, String> {
+    update_document(root, path, expected_revision, move |header, _| {
+        let section = header
+            .sections
+            .iter_mut()
+            .find(|section| section.id == section_id)
+            .ok_or("This task section no longer exists.")?;
+        let index = section
+            .items
+            .iter()
+            .position(|item| item.id == item_id)
+            .ok_or("This task item no longer exists.")?;
+        section.items.remove(index);
+        for section in &mut header.sections {
+            for item in &mut section.items {
+                item.prerequisites.retain(|id| id != item_id);
+            }
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn rename_document(root: &Path, path: &str, name: &str) -> Result<String, String> {
+    let _marker = with_task_lock(root)?;
+    let (source, document, raw_source) = load_task_document(root, path)?;
+    let name = super::safe_directory_name(name.trim())?;
+    let target = source.parent().unwrap_or(root).join(format!("{name}.md"));
+    let target_relative = target.strip_prefix(root).unwrap_or(&target).to_owned();
+    let target = checked_task_path(root, &target_relative)?;
+    if target != source && target.exists() {
+        return Err("A note or task document with this name already exists in this folder.".into());
+    }
+    let (mut header, body) = task_body_and_header(&raw_source)?;
+    header.title = name.to_owned();
+    let rendered = render_task_document(&header, body)?;
+    if target != source {
+        super::write_atomic_no_replace(&target, &rendered)?;
+        if let Err(error) = fs::remove_file(&source) {
+            let _ = fs::remove_file(&target);
+            return Err(io_error(error));
+        }
+    } else if rendered != raw_source {
+        write_atomic(&source, &rendered)?;
+    }
+    // Parse once to ensure a rename never leaves malformed task metadata.
+    let _ = task_document_from_source(&target_relative, &rendered)?;
+    let _ = document;
+    Ok(target_relative.to_string_lossy().into_owned())
+}
+
+pub(super) fn delete_document(root: &Path, path: &str) -> Result<(), String> {
+    let _marker = with_task_lock(root)?;
+    let (file, _, _) = load_task_document(root, path)?;
+    super::move_to_trash(&file)
 }
 
 #[tauri::command]
-pub(super) fn save_task(
+pub(super) fn list_task_documents(path: String) -> Result<Vec<TaskDocumentSummary>, String> {
+    list_documents(&task_root_from_path(&path)?)
+}
+
+#[tauri::command]
+pub(super) fn get_task_document(
     path: String,
-    draft: TaskDraft,
-    id: Option<String>,
+    document_path: String,
+) -> Result<TaskDocument, String> {
+    get_document(&task_root_from_path(&path)?, &document_path)
+}
+
+#[tauri::command]
+pub(super) fn create_task_document(
+    path: String,
+    parent_path: String,
+    title: String,
+) -> Result<TaskDocument, String> {
+    create_document(&task_root_from_path(&path)?, &parent_path, &title)
+}
+
+#[tauri::command]
+pub(super) fn add_task_section(
+    path: String,
+    document_path: String,
+    title: String,
     expected_revision: Option<String>,
-) -> Result<Task, String> {
-    save(
-        task_root(&path)?,
-        draft,
-        id.as_deref(),
+) -> Result<TaskDocument, String> {
+    add_section(
+        &task_root_from_path(&path)?,
+        &document_path,
+        &title,
         expected_revision.as_deref(),
     )
 }
 
 #[tauri::command]
-pub(super) fn add_task_phase(path: String, name: String) -> Result<(), String> {
-    add_phase(task_root(&path)?, &name)
+pub(super) fn save_task_item(
+    path: String,
+    document_path: String,
+    section_id: String,
+    item: TaskItem,
+    expected_revision: Option<String>,
+) -> Result<TaskDocument, String> {
+    save_item(
+        &task_root_from_path(&path)?,
+        &document_path,
+        &section_id,
+        item,
+        expected_revision.as_deref(),
+    )
 }
 
 #[tauri::command]
-pub(super) fn delete_task_phase(
+pub(super) fn delete_task_section(
     path: String,
-    name: String,
-    expected_tasks: Option<Vec<TaskRevision>>,
-) -> Result<(), String> {
-    delete_phase_with_expected(
-        task_root(&path)?,
-        &name,
-        expected_tasks.as_deref().unwrap_or_default(),
+    document_path: String,
+    section_id: String,
+    expected_revision: Option<String>,
+) -> Result<TaskDocument, String> {
+    delete_section(
+        &task_root_from_path(&path)?,
+        &document_path,
+        &section_id,
+        expected_revision.as_deref(),
     )
+}
+
+#[tauri::command]
+pub(super) fn delete_task_item(
+    path: String,
+    document_path: String,
+    section_id: String,
+    item_id: String,
+    expected_revision: Option<String>,
+) -> Result<TaskDocument, String> {
+    delete_item(
+        &task_root_from_path(&path)?,
+        &document_path,
+        &section_id,
+        &item_id,
+        expected_revision.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub(super) fn rename_task_document(
+    path: String,
+    document_path: String,
+    name: String,
+) -> Result<String, String> {
+    rename_document(&task_root_from_path(&path)?, &document_path, &name)
+}
+
+#[tauri::command]
+pub(super) fn delete_task_document(path: String, document_path: String) -> Result<(), String> {
+    delete_document(&task_root_from_path(&path)?, &document_path)
 }
 
 #[cfg(test)]
@@ -659,214 +805,94 @@ mod tests {
         }
     }
 
-    fn draft(title: &str) -> TaskDraft {
-        TaskDraft {
-            title: title.into(),
-            phase: "Начало".into(),
-            status: "planned".into(),
-            tags: vec![" #NPC ".into(), "npc".into()],
-            dependencies: vec![],
-            stages: vec![],
-        }
-    }
-
     #[test]
-    fn empty_board_is_read_only_and_empty_phases_persist() {
+    fn unified_document_roundtrip_preserves_body_and_revision_guard() {
         let lib = Library::new();
-        assert!(board(&lib.0).unwrap().phases.is_empty());
-        assert!(!lib.0.join(SELARITE_DIRECTORY).exists());
-        add_phase(&lib.0, " Начало ").unwrap();
-        assert!(add_phase(&lib.0, "начало").is_err());
-        assert_eq!(board(&lib.0).unwrap().phases, vec!["Начало"]);
-        assert!(board(&lib.0).unwrap().tasks.is_empty());
-    }
-
-    #[test]
-    fn markdown_roundtrip_preserves_external_body_and_stable_links() {
-        let lib = Library::new();
-        add_phase(&lib.0, "Начало").unwrap();
-        add_phase(&lib.0, "Далее").unwrap();
-        let task = save(&lib.0, draft("Диалоги"), None, None).unwrap();
-        assert_eq!(task.id, "P0-01");
-        assert_eq!(task.draft.tags, vec!["NPC"]);
-        let path = directory(&lib.0, false).unwrap().unwrap().join("P0-01.md");
-        let changed = fs::read_to_string(&path).unwrap();
-        let body = "\r\nОписание\r\n\r\n- [ ] Шаг\r\n+++\r\n";
-        let source = changed.replacen("+++\n", "+++\nowner = 'me'\n", 1) + body;
-        fs::write(&path, &source).unwrap();
-        assert!(save(
+        let created = create_document(&lib.0, "", "Roadmap").unwrap();
+        assert_eq!(created.path, "Roadmap.md");
+        let section = add_section(&lib.0, &created.path, "Now", Some(&created.revision)).unwrap();
+        let section_id = section.sections[0].id.clone();
+        let item = save_item(
             &lib.0,
-            draft("Другое"),
-            Some(&task.id),
-            Some(&task.revision)
-        )
-        .is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), source);
-        let fresh = board(&lib.0).unwrap().tasks.pop().unwrap();
-        let mut modified = fresh.draft;
-        modified.phase = "Далее".into();
-        let updated = save(&lib.0, modified, Some(&task.id), Some(&fresh.revision)).unwrap();
-        assert_eq!(updated.id, "P0-01");
-        let result = fs::read_to_string(&path).unwrap();
-        let (fields, actual_body) = read_markdown(&result).unwrap();
-        assert_eq!(actual_body, body);
-        assert_eq!(fields.extra["owner"].as_str(), Some("me"));
-        let mut next = draft("Магазин");
-        next.dependencies.push(updated.id);
-        let second = save(&lib.0, next, None, None).unwrap();
-        assert_eq!(second.id, "P0-02");
-        let mut cycle = updated.draft;
-        cycle.dependencies.push(second.id);
-        assert!(save(&lib.0, cycle, Some("P0-01"), Some(&updated.revision)).is_err());
-    }
-
-    #[test]
-    fn stale_concurrent_updates_cannot_both_succeed() {
-        let lib = Library::new();
-        add_phase(&lib.0, "Начало").unwrap();
-        let task = save(&lib.0, draft("Initial"), None, None).unwrap();
-        std::thread::scope(|scope| {
-            let save_title =
-                |name: &str| save(&lib.0, draft(name), Some(&task.id), Some(&task.revision));
-            let a = scope.spawn(move || save_title("Left"));
-            let b = scope.spawn(move || save_title("Right"));
-            assert_ne!(a.join().unwrap().is_ok(), b.join().unwrap().is_ok());
-        });
-    }
-
-    #[test]
-    fn deleting_a_section_cascades_only_its_tasks_and_preserves_ids() {
-        let lib = Library::new();
-        add_phase(&lib.0, "Начало").unwrap();
-        add_phase(&lib.0, "Середина").unwrap();
-        add_phase(&lib.0, "Конец").unwrap();
-        let mut middle = draft("Работа");
-        middle.phase = "Середина".into();
-        let task = save(&lib.0, middle, None, None).unwrap();
-        assert_eq!(task.id, "P1-01");
-        let mut dependent = draft("Зависимая");
-        dependent.phase = "Конец".into();
-        dependent.dependencies.push(task.id.clone());
-        let dependent = save(&lib.0, dependent, None, None).unwrap();
-        assert!(delete_phase(&lib.0, "Середина").is_err());
-        delete_phase_with_expected(
-            &lib.0,
-            "Середина",
-            &[TaskRevision {
-                id: task.id.clone(),
-                revision: task.revision.clone(),
-            }],
+            &section.path,
+            &section_id,
+            TaskItem {
+                title: "Ship it".into(),
+                tags: vec![" #work ".into(), "work".into()],
+                ..TaskItem::default()
+            },
+            Some(&section.revision),
         )
         .unwrap();
-        assert!(!lib
-            .0
-            .join(SELARITE_DIRECTORY)
-            .join("tasks/P1-01.md")
-            .exists());
-        let dependent_after = board(&lib.0)
-            .unwrap()
-            .tasks
-            .into_iter()
-            .find(|candidate| candidate.id == dependent.id)
-            .unwrap();
-        assert!(dependent_after.draft.dependencies.is_empty());
-        delete_phase(&lib.0, "Начало").unwrap();
-        assert_eq!(board(&lib.0).unwrap().phases, vec!["Конец"]);
-        add_phase(&lib.0, "Новый раздел").unwrap();
-        let mut next = draft("Следующая работа");
-        next.phase = "Новый раздел".into();
-        let created = save(&lib.0, next, None, None).unwrap();
-        assert_eq!(created.id, "P3-01");
-        assert!(!lib
-            .0
-            .join(SELARITE_DIRECTORY)
-            .join("tasks/P1-01.md")
-            .exists());
-    }
-
-    #[test]
-    fn old_tasks_get_empty_stages_and_new_stages_keep_order() {
-        let lib = Library::new();
-        add_phase(&lib.0, "Начало").unwrap();
-        let mut first = draft("Legacy");
-        let task = save(&lib.0, first.clone(), None, None).unwrap();
-        let path = directory(&lib.0, false).unwrap().unwrap().join("P0-01.md");
-        let source = fs::read_to_string(&path)
-            .unwrap()
-            .replace("dependencies = []\n", "dependencies = []\n");
-        fs::write(&path, source.replace("stages = []\n", "")).unwrap();
-        assert!(board(&lib.0).unwrap().tasks[0].draft.stages.is_empty());
-        first.stages = vec![
-            TaskStage {
-                title: "Read".into(),
-                done: false,
-            },
-            TaskStage {
-                title: "Apply".into(),
-                done: true,
-            },
-        ];
-        let updated = board(&lib.0).unwrap().tasks.into_iter().next().unwrap();
-        let saved = save(&lib.0, first, Some(&task.id), Some(&updated.revision)).unwrap();
-        assert_eq!(saved.draft.stages[0].title, "Read");
-        assert!(saved.draft.stages[1].done);
-    }
-
-    #[test]
-    fn incomplete_delete_journal_is_recovered_before_reading() {
-        let lib = Library::new();
-        add_phase(&lib.0, "Начало").unwrap();
-        let task = save(&lib.0, draft("Keep me"), None, None).unwrap();
-        let dir = directory(&lib.0, false).unwrap().unwrap();
-        let task_path = dir.join(format!("{}.md", task.id));
-        let task_source = fs::read_to_string(&task_path).unwrap();
-        let manifest = DeleteManifest {
-            phases_before: serde_json::to_string(&vec!["Начало"]).unwrap(),
-            files_before: BTreeMap::from([(format!("{}.md", task.id), task_source)]),
-            completed: false,
-        };
-        write_atomic(
-            &dir.join(".delete-crash.json"),
-            &serde_json::to_string(&manifest).unwrap(),
-        )
-        .unwrap();
-        fs::write(dir.join("phases.json"), "[]").unwrap();
-        fs::remove_file(task_path).unwrap();
-        let board = board(&lib.0).unwrap();
-        assert_eq!(board.phases, vec!["Начало"]);
-        assert_eq!(board.tasks.len(), 1);
-        assert!(!dir.join(".delete-crash.json").exists());
-    }
-
-    #[test]
-    fn deletion_rejects_a_stale_expected_task_snapshot() {
-        let lib = Library::new();
-        add_phase(&lib.0, "Начало").unwrap();
-        let task = save(&lib.0, draft("Concurrent"), None, None).unwrap();
-        assert!(delete_phase_with_expected(
+        let item_id = item.sections[0].items[0].id.clone();
+        let file = lib.0.join(&item.path);
+        let source = fs::read_to_string(&file).unwrap();
+        let source = source.replacen("+++\n", "+++\nowner = 'me'\n", 1) + "\r\nBody\r\n";
+        fs::write(&file, &source).unwrap();
+        let fresh = get_document(&lib.0, &item.path).unwrap();
+        assert_eq!(fresh.body, "# Roadmap\n\n\r\nBody\r\n");
+        assert!(save_item(
             &lib.0,
-            "Начало",
-            &[TaskRevision {
-                id: task.id.clone(),
-                revision: "stale".into(),
-            }],
+            &item.path,
+            &section_id,
+            TaskItem {
+                id: item_id.clone(),
+                title: "Nope".into(),
+                ..TaskItem::default()
+            },
+            Some(&item.revision)
         )
         .is_err());
-        assert!(lib
-            .0
-            .join(SELARITE_DIRECTORY)
-            .join("tasks/P0-01.md")
-            .exists());
+        let updated = save_item(
+            &lib.0,
+            &item.path,
+            &section_id,
+            TaskItem {
+                id: item_id,
+                title: "Done".into(),
+                ..TaskItem::default()
+            },
+            Some(&fresh.revision),
+        )
+        .unwrap();
+        assert_eq!(updated.body, "# Roadmap\n\n\r\nBody\r\n");
+        assert!(fs::read_to_string(&file)
+            .unwrap()
+            .contains("owner = \"me\""));
     }
 
-    #[cfg(unix)]
     #[test]
-    fn symlinks_cannot_redirect_task_storage() {
+    fn list_ignores_notes_and_old_task_directory() {
         let lib = Library::new();
-        let outside = Library::new();
-        std::os::unix::fs::symlink(&outside.0, lib.0.join(SELARITE_DIRECTORY)).unwrap();
-        assert!(board(&lib.0).is_err());
-        assert!(add_phase(&lib.0, "Начало").is_err());
-        assert!(!outside.0.join("tasks").exists());
+        fs::write(lib.0.join("Note.md"), "---\ntitle: Note\n---\n\nText\n").unwrap();
+        create_document(&lib.0, "", "Plan").unwrap();
+        fs::create_dir_all(lib.0.join(SELARITE_DIRECTORY).join("tasks")).unwrap();
+        fs::write(
+            lib.0.join(SELARITE_DIRECTORY).join("tasks/P0-01.md"),
+            "+++
+kind = 'task'
+title = 'Legacy'
++++
+",
+        )
+        .unwrap();
+        let documents = list_documents(&lib.0).unwrap();
+        assert_eq!(
+            documents
+                .iter()
+                .map(|document| document.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Plan"]
+        );
+    }
+
+    #[test]
+    fn task_candidate_only_reads_the_frontmatter() {
+        assert!(is_task_document_candidate_source(
+            "+++\nkind = \"task\" # explicit discriminator\n+++\n\nBody with kind = task\n"
+        ));
+        assert!(!is_task_document_candidate_source(
+            "+++\ntitle = \"Note\"\n+++\n\nBody with kind = task\n"
+        ));
     }
 }

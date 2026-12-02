@@ -15,7 +15,7 @@ aside { width: 205px; flex: none; border-right: 1px solid #dfe6e2; background: #
 .nav { border: 0; background: transparent; width: 100%; text-align: left; cursor: pointer; }
 .nav svg.collapsed { transform: rotate(-90deg); }
 .nav-children { display: flex; flex-direction: column; gap: 2px; padding: 0 0 5px 29px; }
-.nav-children button { border: 0; background: transparent; color: #6b776f; min-height: 27px; padding: 0 8px; text-align: left; border-radius: 4px; cursor: pointer; font: inherit; font-size: 12px; }
+.nav-children button { display: flex; align-items: center; gap: 6px; border: 0; background: transparent; color: #6b776f; min-height: 27px; padding: 0 8px; text-align: left; border-radius: 4px; cursor: pointer; font: inherit; font-size: 12px; }
 .nav-children button:hover, .nav-children button.selected { background: #e3f0e8; color: #285b40; }
 .active-nav { background: #e1eee5; color: #285b40; font-weight: 600; }
 .task-nav-heading { display: flex; align-items: center; gap: 2px; }

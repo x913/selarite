@@ -1,73 +1,208 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { TaskDashboard, type Task, type TaskDraft } from './TaskDashboard';
-import { addTaskPhase, deleteTaskPhase, getTaskBoard, saveTask, type TaskBoard } from './desktop';
+import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  type TaskDocument,
+  TaskDocumentDashboard,
+  type TaskItem,
+  type TaskSection,
+} from "./TaskDashboard";
 
-const taskLocale = navigator.language.toLowerCase().startsWith('ru') ? 'ru' : 'en';
-export const tasksLabel = taskLocale === 'ru' ? 'Задачи' : 'Tasks';
-export type TaskActionRequest = { kind: 'section' | 'task' | 'deleteSection'; serial: number };
+const taskLocale = navigator.language.toLowerCase().startsWith("ru")
+  ? "ru"
+  : "en";
+export const tasksLabel = taskLocale === "ru" ? "Задачи" : "Tasks";
 
-export default function TaskWorkspace({ path, selectedSection, onSectionsChange, requestAction, onActionConsumed }: {
+type Props = {
   path: string;
-  selectedSection?: string | null;
-  onSectionsChange?: (sections: string[]) => void;
-  requestAction?: TaskActionRequest | null;
-  onActionConsumed?: (serial: number) => void;
-}) {
-  const [board, setBoard] = useState<TaskBoard | null>(null);
-  const [error, setError] = useState('');
-  const request = useRef(0);
-  const refresh = useCallback(async () => {
-    const version = ++request.current;
-    try {
-      const next = await getTaskBoard(path);
-      if (version !== request.current) return;
-      setBoard(next);
-      setError('');
-    } catch (reason) {
-      if (version === request.current) setError(String(reason));
-    }
-  }, [path]);
+  taskPath?: string | null;
+};
 
+const currentKey = (path: string, taskPath?: string | null) =>
+  `${path}\u0000${taskPath ?? ""}`;
+
+export default function TaskWorkspace(
+  {
+    path,
+    taskPath,
+  }: Props,
+) {
+  const target = taskPath ?? null;
+  const key = currentKey(path, target);
+  const keyRef = useRef(key);
+  const requestRef = useRef(0);
+  const [taskDocument, setTaskDocument] = useState<TaskDocument | null>(null);
+  const [error, setError] = useState("");
   useEffect(() => {
-    let timer = 0;
+    keyRef.current = key;
+    requestRef.current++;
+    setTaskDocument(null);
+    setError("");
+  }, [key]);
+  const refresh = useCallback(async () => {
+    if (!target) return;
+    const version = ++requestRef.current;
+    const startedKey = key;
+    try {
+      const next = await invoke<TaskDocument>("get_task_document", {
+        path,
+        documentPath: target,
+      });
+      if (version !== requestRef.current || keyRef.current !== startedKey) {
+        return;
+      }
+      setTaskDocument(next);
+      setError("");
+    } catch (reason) {
+      if (version === requestRef.current && keyRef.current === startedKey) {
+        setError(String(reason));
+      }
+    }
+  }, [key, path, target]);
+  useEffect(() => {
+    if (!target) return;
     let active = true;
-    const schedule = async () => {
+    let timer = 0;
+    const poll = async () => {
       if (!document.hidden) await refresh();
-      if (active) timer = window.setTimeout(schedule, 4000);
+      if (active) timer = window.setTimeout(poll, 4000);
     };
-    // MCP runs in a separate process. Read again after each completed poll.
-    void schedule();
-    const refreshVisible = () => { if (!document.hidden) void refresh(); };
-    document.addEventListener('visibilitychange', refreshVisible);
-    window.addEventListener('focus', refreshVisible);
+    void poll();
+    const visible = () => {
+      if (!document.hidden) void refresh();
+    };
+    window.addEventListener("focus", visible);
+    document.addEventListener("visibilitychange", visible);
     return () => {
       active = false;
-      request.current++;
+      requestRef.current++;
       window.clearTimeout(timer);
-      document.removeEventListener('visibilitychange', refreshVisible);
-      window.removeEventListener('focus', refreshVisible);
+      window.removeEventListener("focus", visible);
+      document.removeEventListener("visibilitychange", visible);
     };
-  }, [refresh]);
+  }, [refresh, target]);
+  const mutate = useCallback(
+    async (command: string, payload: Record<string, unknown>) => {
+      const startedKey = key;
+      const version = requestRef.current;
+      const next = await invoke<TaskDocument>(command, payload);
+      if (keyRef.current === startedKey && requestRef.current === version) {
+        setTaskDocument(next);
+      }
+      return next;
+    },
+    [key],
+  );
+  const addSection = useCallback((title: string, expectedRevision: string) => {
+    if (!target) {
+      return Promise.reject(new Error("Open a task document first."));
+    }
+    return mutate("add_task_section", {
+      path,
+      documentPath: target,
+      title,
+      expectedRevision,
+    }).then(() => undefined);
+  }, [mutate, path, target]);
+  const saveItem = useCallback(
+    (
+      sectionId: string,
+      item: TaskItem,
+      original: TaskItem | null,
+      expectedRevision: string,
+    ) => {
+      if (!target) {
+        return Promise.reject(new Error("Open a task document first."));
+      }
+      return mutate("save_task_item", {
+        path,
+        documentPath: target,
+        sectionId,
+        item,
+        expectedRevision,
+      }).then(() => undefined);
+    },
+    [mutate, path, target],
+  );
+  const deleteSection = useCallback(
+    (section: TaskSection, expectedRevision: string) => {
+      if (!target) {
+        return Promise.reject(new Error("Open a task document first."));
+      }
+      return mutate("delete_task_section", {
+        path,
+        documentPath: target,
+        sectionId: section.id,
+        expectedRevision,
+      }).then(() => undefined);
+    },
+    [mutate, path, target],
+  );
+  const deleteItem = useCallback(
+    (section: TaskSection, item: TaskItem, expectedRevision: string) => {
+      if (!target) {
+        return Promise.reject(new Error("Open a task document first."));
+      }
+      return mutate("delete_task_item", {
+        path,
+        documentPath: target,
+        sectionId: section.id,
+        itemId: item.id,
+        expectedRevision,
+      }).then(() => undefined);
+    },
+    [mutate, path, target],
+  );
+  const moveItem = useCallback(
+    async (
+      fromSectionId: string,
+      toSectionId: string,
+      item: TaskItem,
+      expectedRevision: string,
+    ) => {
+      if (!target) throw new Error("Open a task document first.");
+      const version = requestRef.current;
+      const removed = await invoke<TaskDocument>("delete_task_item", {
+        path,
+        documentPath: target,
+        sectionId: fromSectionId,
+        itemId: item.id,
+        expectedRevision,
+      });
+      if (keyRef.current !== key || requestRef.current !== version) return;
+      const saved = await invoke<TaskDocument>("save_task_item", {
+        path,
+        documentPath: target,
+        sectionId: toSectionId,
+        item,
+        expectedRevision: removed.revision,
+      });
+      if (keyRef.current === key && requestRef.current === version) {
+        setTaskDocument(saved);
+      }
+    },
+    [key, path, target],
+  );
 
-  useEffect(() => { if (board) onSectionsChange?.(board.phases); }, [board, onSectionsChange]);
-
-  const onSave = async (draft: TaskDraft, original: Task | null) => {
-    await saveTask(path, draft, original);
-    await refresh();
-  };
-  const onAddPhase = async (name: string) => {
-    await addTaskPhase(path, name);
-    await refresh();
-  };
-  const onDeletePhase = async (name: string, expectedTasks: Array<{ id: string; revision: string }>) => {
-    await deleteTaskPhase(path, name, expectedTasks);
-    await refresh();
-  };
-
-  return <section className="task-workspace" aria-label={tasksLabel}>
-    {error && <p role="alert">{error}</p>}
-    {board && <TaskDashboard tasks={board.tasks} phases={board.phases} locale={taskLocale}
-      selectedSection={selectedSection} onSave={onSave} onAddPhase={onAddPhase} onDeletePhase={onDeletePhase}
-      requestAction={requestAction} onActionConsumed={onActionConsumed} />}
-  </section>;
+  return (
+    <section className="task-workspace" aria-label={tasksLabel}>
+      {!target && (
+        <div className="task-empty">
+          <strong>Open a task from the library tree</strong>
+        </div>
+      )}
+      {error && <p role="alert" className="task-error">{error}</p>}
+      {taskDocument && (
+        <TaskDocumentDashboard
+          revision={taskDocument.revision}
+          sections={taskDocument.sections}
+          locale={taskLocale}
+          onSaveItem={saveItem}
+          onMoveItem={moveItem}
+          onAddSection={addSection}
+          onDeleteSection={deleteSection}
+          onDeleteItem={deleteItem}
+        />
+      )}
+    </section>
+  );
 }

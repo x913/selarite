@@ -1,6 +1,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
-import type { Task, TaskDraft } from './TaskDashboard';
 import { open } from '@tauri-apps/plugin-dialog';
+import type { TaskDocument } from './TaskDashboard';
+export type { TaskDocument } from './TaskDashboard';
 
 export type LibrarySummary = {
   path: string;
@@ -27,7 +28,7 @@ export type StartupState = {
 export type LibraryEntry = {
   path: string;
   name: string;
-  kind: 'folder' | 'note';
+  kind: 'folder' | 'note' | 'task';
   children: LibraryEntry[];
 };
 export type RecentNote = { path: string; name: string };
@@ -125,31 +126,20 @@ export async function getLibraryTree(path: string): Promise<LibraryEntry[]> {
 export async function getRecentNotes(path: string): Promise<RecentNote[]> { return invoke<RecentNote[]>('recent_notes', { path }); }
 export async function getNoteSummaries(path: string): Promise<NoteSummary[]> { return invoke<NoteSummary[]>('note_summaries', { path }); }
 
-export type TaskBoard = { tasks: Task[]; phases: string[] };
-export type TaskRevision = { id: string; revision: string };
-
-export function getTaskBoard(path: string) {
-  return invoke<TaskBoard>('task_board', { path });
-}
-
-export function saveTask(path: string, draft: TaskDraft, original: Task | null) {
-  return invoke<Task>('save_task', { path, draft, id: original?.id ?? null, expectedRevision: original?.revision ?? null });
-}
-
-export function addTaskPhase(path: string, name: string) {
-  return invoke<void>('add_task_phase', { path, name });
-}
-
-export function deleteTaskPhase(path: string, name: string, expectedTasks: TaskRevision[] = []) {
-  return invoke<void>('delete_task_phase', { path, name, expectedTasks });
-}
-
 export async function getLibraryTemplates(path: string): Promise<string[]> {
   return invoke<string[]>('library_templates', { path });
 }
 
 export async function createNote(path: string, parentPath: string, title: string, template: string): Promise<NoteDocument> {
   return invoke<NoteDocument>('create_note', { path, parentPath, title, template });
+}
+
+export async function createTask(path: string, parentPath: string, title: string): Promise<TaskDocument> {
+  return invoke<TaskDocument>('create_task_document', { path, parentPath, title });
+}
+
+export async function readTask(path: string, taskPath: string): Promise<TaskDocument> {
+  return invoke<TaskDocument>('get_task_document', { path, documentPath: taskPath });
 }
 
 export async function readNote(path: string, notePath: string): Promise<NoteDocument> {
@@ -176,8 +166,10 @@ export async function getDueFlashcards(path: string, scopeKind: 'note' | 'folder
 export async function reviewFlashcard(path: string, notePath: string, cardId: string, rating: FlashcardRating, expectedRevision: number): Promise<FlashcardCollection> { return invoke<FlashcardCollection>('review_flashcard', { path, notePath, cardId, rating, expectedRevision }); }
 
 export async function renameNote(path: string, notePath: string, name: string): Promise<string> { return invoke<string>('rename_note', { path, notePath, name }); }
+export async function renameTask(path: string, taskPath: string, name: string): Promise<string> { return invoke<string>('rename_task_document', { path, documentPath: taskPath, name }); }
 export async function renameFolder(path: string, folderPath: string, name: string): Promise<string> { return invoke<string>('rename_folder', { path, folderPath, name }); }
 export async function deleteNote(path: string, notePath: string): Promise<void> { return invoke<void>('delete_note', { path, notePath }); }
+export async function deleteTask(path: string, taskPath: string): Promise<void> { return invoke<void>('delete_task_document', { path, documentPath: taskPath }); }
 export async function deleteFolder(path: string, folderPath: string): Promise<void> { return invoke<void>('delete_folder', { path, folderPath }); }
 export async function createFolder(path: string, parentPath: string, name: string): Promise<string> { return invoke<string>('create_folder', { path, parentPath, name }); }
 export async function revealInFinder(path: string, entryPath: string): Promise<void> { return invoke<void>('reveal_in_finder', { path, entryPath }); }

@@ -1,174 +1,305 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { Button } from '@astryxdesign/core/Button';
-import { proportional, Table, useTableGroupedRows, type TableColumn } from '@astryxdesign/core/Table';
-import { ArrowDownWideNarrow, Check, Filter, LogOut, Plus, Search, Trash2, X } from 'lucide-react';
-import PopoverSelect from './PopoverSelect';
-import './task-dashboard.css';
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { Button } from "@astryxdesign/core/Button";
+import { proportional, Table } from "@astryxdesign/core/Table";
+import { Check, Filter, Plus, Search, Trash2, X } from "lucide-react";
+import PopoverSelect from "./PopoverSelect";
+import "./task-dashboard.css";
 
-const statusOrder = ['discussion', 'planned', 'active', 'done'] as const;
+export const statusOrder = ["discussion", "planned", "active", "done"] as const;
 export type TaskStatus = typeof statusOrder[number];
-export type TaskStage = { title: string; done: boolean };
-export type ExpectedTask = { id: string; revision: string };
+export type TaskItem = {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  tags: string[];
+  prerequisites: string[];
+};
+export type TaskSection = { id: string; title: string; items: TaskItem[] };
+export type TaskDocument = {
+  path: string;
+  title: string;
+  revision: string;
+  sections: TaskSection[];
+  body: string;
+};
+export type Task = TaskItem & {
+  phase: string;
+  revision: string;
+  dependencies: string[];
+};
 export type TaskDraft = {
   title: string;
   phase: string;
   status: TaskStatus;
   tags: string[];
   dependencies: string[];
-  stages: TaskStage[];
 };
-export type Task = TaskDraft & { id: string; revision: string };
 
 const copy = {
   en: {
-    search: 'Title, tag, status, ID…', filter: 'Filter by status', all: 'All statuses', unfinished: 'Except completed',
-    sort: 'Sort within section', byId: 'By ID', byTitle: 'By title', byStatus: 'By status',
-    task: 'Task', title: 'Title', status: 'Status', tags: 'Tags', tag: 'Tag', phase: 'Section', stages: 'Stages', stageTitle: 'Stage title', addStage: 'Add stage', removeStage: 'Remove stage',
-    dependencies: 'Depends on', findDependency: 'Title or ID', cycle: 'Would create a circular dependency',
-    statuses: { discussion: 'In discussion', planned: 'Planned', active: 'In progress', done: 'Done' },
-    addTask: 'New task', editTask: 'Edit task', addPhase: 'New section', noTasks: 'No tasks yet',
-    noResults: 'No matching tasks', progress: 'Completed tasks in the plan', deletePhase: 'Delete section',
-    addTag: 'Add tag', removeTag: 'Remove tag', createTag: 'Create tag', save: 'Save', close: 'Close',
-    leave: 'Close without saving', confirm: 'Save changes?', duplicatePhase: 'Section already exists', deleteConfirm: 'Delete section?', deleteWarning: 'All tasks in this section, including their stages, will be deleted.', deleteEmpty: 'This section has no tasks.', deleteCount: 'Tasks to delete',
+    search: "Title, tag, status, ID…",
+    filter: "Filter by status",
+    all: "All statuses",
+    unfinished: "Except completed",
+    item: "Item",
+    items: "items",
+    title: "Title",
+    status: "Status",
+    tags: "Tags",
+    dependencies: "Depends on",
+    statuses: {
+      discussion: "In discussion",
+      planned: "Planned",
+      active: "In progress",
+      done: "Done",
+    },
+    addTask: "New item",
+    editTask: "Edit item",
+    addPhase: "New section",
+    noTasks: "No items yet",
+    noResults: "No matching items",
+    progress: "Completed items in this section",
+    deletePhase: "Delete section",
+    deleteTask: "Delete item",
+    addTag: "Add tag",
+    removeTag: "Remove tag",
+    createTag: "Create tag",
+    save: "Save",
+    close: "Close",
+    leave: "Close without saving",
+    sort: "Sort within section",
+    sortById: "By ID",
+    sortByTitle: "By title",
+    sortByStatus: "By status",
+    confirm: "Save changes?",
+    duplicatePhase: "Section already exists",
+    deleteConfirm: "Delete section?",
+    deleteWarning: "All items in this section will be deleted.",
+    deleteEmpty: "This section has no items.",
+    deleteCount: "Items to delete",
+    deleteTaskConfirm: "Delete item?",
+    deleteTaskWarning: "This item will be removed from the task document.",
+    findDependency: "Title or ID",
+    cycle: "Would create a circular dependency",
   },
   ru: {
-    search: 'Название, тег, статус, ID…', filter: 'Фильтр статуса', all: 'Все статусы', unfinished: 'Кроме готовых',
-    sort: 'Сортировка внутри секции', byId: 'По ID', byTitle: 'По названию', byStatus: 'По статусу',
-    task: 'Задача', title: 'Название', status: 'Статус', tags: 'Теги', tag: 'Тег', phase: 'Секция', stages: 'Этапы', stageTitle: 'Название этапа', addStage: 'Добавить этап', removeStage: 'Удалить этап',
-    dependencies: 'Зависит от', findDependency: 'Название или ID', cycle: 'Создаст круговую зависимость',
-    statuses: { discussion: 'На обсуждении', planned: 'Запланировано', active: 'В работе', done: 'Готово' },
-    addTask: 'Новая задача', editTask: 'Редактирование задачи', addPhase: 'Новая секция', noTasks: 'Пока нет задач',
-    noResults: 'Задач не найдено', progress: 'Готовые задачи из принятых в план', deletePhase: 'Удалить секцию',
-    addTag: 'Добавить тег', removeTag: 'Удалить тег', createTag: 'Создать тег', save: 'Сохранить', close: 'Закрыть',
-    leave: 'Закрыть без сохранения', confirm: 'Сохранить изменения?', duplicatePhase: 'Такая секция уже есть', deleteConfirm: 'Удалить секцию?', deleteWarning: 'Все задачи этой секции вместе с их этапами будут удалены.', deleteEmpty: 'В этой секции нет задач.', deleteCount: 'Задач будет удалено',
+    search: "Название, тег, статус, ID…",
+    filter: "Фильтр статуса",
+    all: "Все статусы",
+    unfinished: "Кроме готовых",
+    item: "Пункт",
+    items: "пунктов",
+    title: "Название",
+    status: "Статус",
+    tags: "Теги",
+    dependencies: "Зависит от",
+    statuses: {
+      discussion: "На обсуждении",
+      planned: "Запланировано",
+      active: "В работе",
+      done: "Готово",
+    },
+    addTask: "Новый пункт",
+    editTask: "Редактирование пункта",
+    addPhase: "Новая секция",
+    noTasks: "Пока нет пунктов",
+    noResults: "Пунктов не найдено",
+    progress: "Готовые пункты в секции",
+    deletePhase: "Удалить секцию",
+    deleteTask: "Удалить пункт",
+    addTag: "Добавить тег",
+    removeTag: "Удалить тег",
+    createTag: "Создать тег",
+    save: "Сохранить",
+    close: "Закрыть",
+    leave: "Закрыть без сохранения",
+    sort: "Сортировка внутри секции",
+    sortById: "По ID",
+    sortByTitle: "По названию",
+    sortByStatus: "По статусу",
+    confirm: "Сохранить изменения?",
+    duplicatePhase: "Такая секция уже есть",
+    deleteConfirm: "Удалить секцию?",
+    deleteWarning: "Все пункты этой секции будут удалены.",
+    deleteEmpty: "В этой секции нет пунктов.",
+    deleteCount: "Пунктов будет удалено",
+    deleteTaskConfirm: "Удалить пункт?",
+    deleteTaskWarning: "Пункт будет удалён из документа задачи.",
+    findDependency: "Название или ID",
+    cycle: "Создаст круговую зависимость",
   },
 };
 type Labels = typeof copy.en;
-export type TaskDashboardAction = { kind: 'section' | 'task' | 'deleteSection'; serial: number };
-type Props = {
-  tasks: Task[];
-  phases: string[];
-  locale?: keyof typeof copy;
-  selectedSection?: string | null;
-  onSave: (draft: TaskDraft, original: Task | null) => Promise<void>;
-  onAddPhase: (name: string) => Promise<void>;
-  onDeletePhase?: (name: string, expectedTasks: ExpectedTask[]) => Promise<void>;
-  requestAction?: TaskDashboardAction | null;
-  onActionConsumed?: (serial: number) => void;
-};
+const fold = (value: string) => value.trim().normalize("NFC").toLowerCase();
+const statusOptions = (labels: Labels) =>
+  statusOrder.map((value) => ({ value, label: labels.statuses[value] }));
 
-const fold = (value: string) => value.trim().normalize('NFC').toLowerCase();
-
-function Modal({ title, dismiss, children, actions, error, busy, closeLabel }: {
-  title: string; dismiss: () => void; children?: ReactNode; actions: ReactNode; error: string; busy: boolean; closeLabel: string;
-}) {
-  const dialog = useRef<HTMLDialogElement>(null);
+function Modal(
+  { title, dismiss, children, actions, error, busy, labels }: {
+    title: string;
+    dismiss: () => void;
+    children: ReactNode;
+    actions: ReactNode;
+    error: string;
+    busy: boolean;
+    labels: Labels;
+  },
+) {
+  const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    const element = dialog.current!;
-    element.showModal();
-    return () => element.close();
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => {
+      if (dialog?.open) dialog.close();
+    };
   }, []);
-  return <dialog ref={dialog} className="task-dialog" aria-label={title}
-    onCancel={event => { event.preventDefault(); if (!busy) dismiss(); }}>
-    <header><h2>{title}</h2><Button label={closeLabel} tooltip={closeLabel} variant="ghost" size="sm" isIconOnly
-      icon={<X size={16}/>} onClick={dismiss} isDisabled={busy}/></header>
-    {children}
-    {error && <p role="alert" className="task-error">{error}</p>}
-    <footer>{actions}</footer>
-  </dialog>;
+  return (
+    <dialog
+      ref={ref}
+      className="task-dialog"
+      aria-label={title}
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!busy) dismiss();
+      }}
+    >
+      <header>
+        <h2>{title}</h2>
+        <Button
+          label={labels.close}
+          tooltip={labels.close}
+          variant="ghost"
+          size="sm"
+          isIconOnly
+          icon={<X size={16} />}
+          onClick={dismiss}
+          isDisabled={busy}
+        />
+      </header>
+      {children}
+      {error && <p className="task-error" role="alert">{error}</p>}
+      <footer>{actions}</footer>
+    </dialog>
+  );
 }
 
-function TagChips({ tags, catalog, labels, onChange }: {
-  tags: string[]; catalog: string[]; labels: Labels; onChange: (tags: string[]) => void;
-}) {
+function Tags(
+  { tags, catalog, labels, change }: {
+    tags: string[];
+    catalog: string[];
+    labels: Labels;
+    change: (tags: string[]) => void;
+  },
+) {
   const [entry, setEntry] = useState<string | null>(null);
-  const [highlighted, setHighlighted] = useState(0);
+  const [selected, setSelected] = useState(0);
+  const [input, setInput] = useState<HTMLInputElement | null>(null);
   const listId = useId();
-  const area = useRef<HTMLDivElement>(null);
-  const input = useRef<HTMLInputElement>(null);
-  const add = useRef<HTMLButtonElement>(null);
-  const editing = entry !== null;
-  const name = (entry ?? '').trim().replace(/^#+/, '').trim();
-  const needle = fold(name);
-  const selected = new Set(tags.map(fold));
-  const allTags = [...new Map([...catalog, ...tags].map(tag => [fold(tag), tag])).values()];
-  const matches = allTags.filter(tag => fold(tag).includes(needle));
-  const exact = allTags.find(tag => fold(tag) === needle);
-  const options = [...matches.map(tag => ({ kind: 'tag' as const, tag })),
-    ...(!exact && needle ? [{ kind: 'create' as const, tag: name }] : [])];
-
-  useEffect(() => { setHighlighted(0); }, [needle]);
-
-  useEffect(() => {
-    if (!editing) return;
-    function outside(event: PointerEvent) {
-      if (event.target instanceof Node && !area.current?.contains(event.target) && !add.current?.contains(event.target)) {
-        setEntry(null);
-      }
+  const needle = fold(entry ?? "");
+  const all = [
+    ...new Map([...catalog, ...tags].map((tag) => [fold(tag), tag])).values(),
+  ];
+  const matches = all.filter((tag) => fold(tag).includes(needle));
+  const exact = all.some((tag) => fold(tag) === needle);
+  const options = [...matches, ...(!exact && needle ? [needle] : [])];
+  const add = (tag: string) => {
+    if (tag && !tags.some((item) => fold(item) === fold(tag))) {
+      change([...tags, tag]);
     }
-    document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
-  }, [editing]);
-
-  function finish() {
     setEntry(null);
-    setHighlighted(0);
-    add.current?.focus();
-  }
-
-  function choose(tag: string) {
-    if (!selected.has(fold(tag))) onChange([...tags, tag]);
-    finish();
-  }
-
-  function chooseHighlighted() {
-    const option = options[highlighted];
-    if (!option) return;
-    choose(option.tag);
-  }
-
-  return <fieldset><legend className="task-tag-heading"><span>{labels.tags}</span>
-    <button ref={add} className="task-add-tag" type="button" title={labels.addTag} aria-label={labels.addTag}
-      aria-expanded={editing} onClick={() => { setEntry(''); input.current?.focus(); }}><Plus size={16}/></button>
-    {tags.length > 0 && <span className="task-chips">{tags.map(tag => <span key={tag}>#{tag}
-      <button type="button" title={labels.removeTag + ' ' + tag} aria-label={labels.removeTag + ' ' + tag}
-        onClick={() => onChange(tags.filter(value => value !== tag))}><X size={13}/></button>
-    </span>)}</span>}
-  </legend>
-    {editing && <div className="task-tag-input" ref={area}
-      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setEntry(null); }}
-      onKeyDown={event => {
-        if (event.nativeEvent.isComposing) return;
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          event.stopPropagation();
-          finish();
-        }
-      }}>
-      <input ref={input} autoFocus value={entry} role="combobox" aria-label={labels.tag} aria-expanded={options.length > 0}
-        aria-controls={listId} aria-activedescendant={options[highlighted] ? `${listId}-${highlighted}` : undefined}
-        aria-autocomplete="list" placeholder={labels.tag}
-        onChange={event => setEntry(event.target.value)} onKeyDown={event => {
-          if (event.nativeEvent.isComposing) return;
-          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-            if (!options.length) return;
-            event.preventDefault();
-            setHighlighted(current => event.key === 'ArrowDown'
-              ? (current + 1) % options.length
-              : (current - 1 + options.length) % options.length);
-            return;
-          }
-          if (event.key !== 'Enter') return;
-          event.preventDefault();
-          chooseHighlighted();
-        }}/>
-      {options.length > 0 && <div id={listId} className="task-tag-matches" role="listbox" aria-label={labels.tags}>{options.map((option, index) =>
-        <button id={`${listId}-${index}`} type="button" key={option.kind + ':' + option.tag} className={index === highlighted ? 'is-highlighted' : ''}
-          role="option" aria-selected={selected.has(fold(option.tag))} onMouseEnter={() => setHighlighted(index)} onClick={() => choose(option.tag)}>
-          {option.kind === 'create' ? <><Plus size={12}/> {labels.createTag} #{option.tag}</> : <>#{option.tag}{selected.has(fold(option.tag)) && <Check size={12}/>}</>}
-        </button>)}</div>}
-    </div>}
-  </fieldset>;
+  };
+  return (
+    <fieldset>
+      <legend className="task-tag-heading">
+        <span>{labels.tags}</span>
+        <button
+          className="task-add-tag"
+          type="button"
+          title={labels.addTag}
+          aria-label={labels.addTag}
+          onClick={() => {
+            setEntry("");
+            setTimeout(() => input?.focus());
+          }}
+        >
+          <Plus size={15} />
+        </button>
+        {tags.length > 0 && (
+          <span className="task-chips">
+            {tags.map((tag) => (
+              <span key={tag}>
+                #{tag}
+                <button
+                  type="button"
+                  title={`${labels.removeTag} ${tag}`}
+                  aria-label={`${labels.removeTag} ${tag}`}
+                  onClick={() => change(tags.filter((item) => item !== tag))}
+                >
+                  <X size={12} />
+                </button>
+              </span>
+            ))}
+          </span>
+        )}
+      </legend>
+      {entry !== null && (
+        <div className="task-tag-input">
+          <input
+            ref={setInput}
+            autoFocus
+            value={entry}
+            role="combobox"
+            aria-label={labels.tags}
+            aria-controls={listId}
+            aria-expanded={Boolean(options.length)}
+            onChange={(event) => {
+              setEntry(event.target.value);
+              setSelected(0);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") setEntry(null);
+              if (event.key === "ArrowDown" && options.length) {
+                setSelected((value) => (value + 1) % options.length);
+              }
+              if (event.key === "ArrowUp" && options.length) {
+                setSelected((value) =>
+                  (value - 1 + options.length) % options.length
+                );
+              }
+              if (event.key === "Enter" && options[selected]) {
+                event.preventDefault();
+                add(options[selected]);
+              }
+            }}
+          />
+          {options.length > 0 && (
+            <div id={listId} className="task-tag-matches" role="listbox">
+              {options.map((option, index) => (
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={tags.some((tag) => fold(tag) === fold(option))}
+                  className={index === selected ? "is-highlighted" : ""}
+                  key={option}
+                  onMouseEnter={() =>
+                    setSelected(index)}
+                  onClick={() =>
+                    add(option)}
+                >
+                  {exact || index < matches.length ? `#${option}` : (
+                    <>
+                      <Plus size={12} />
+                      {labels.createTag} #{option}
+                    </>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </fieldset>
+  );
 }
 
 function blockedDependencies(tasks: Task[], original: Task | null) {
@@ -176,9 +307,11 @@ function blockedDependencies(tasks: Task[], original: Task | null) {
   if (!original) return blocked;
   const successors = new Map<string, string[]>();
   for (const task of tasks) {
-    for (const id of task.dependencies) {
-      if (!successors.has(id)) successors.set(id, []);
-      successors.get(id)!.push(task.id);
+    for (const dependency of task.dependencies) {
+      successors.set(dependency, [
+        ...(successors.get(dependency) ?? []),
+        task.id,
+      ]);
     }
   }
   const pending = [original.id];
@@ -186,338 +319,799 @@ function blockedDependencies(tasks: Task[], original: Task | null) {
     const id = pending.pop()!;
     if (blocked.has(id)) continue;
     blocked.add(id);
-    for (const successor of successors.get(id) ?? []) pending.push(successor);
+    pending.push(...(successors.get(id) ?? []));
   }
   return blocked;
 }
 
-function statusOptions(labels: Labels) {
-  return statusOrder.map(key => ({ value: key, label: labels.statuses[key] }));
-}
-
-function TaskEditor({ original, initial, tasks, phases, catalog, labels, onSave, onAddPhase, close }: {
-  original: Task | null; initial: TaskDraft; tasks: Task[]; phases: string[]; catalog: string[]; labels: Labels;
-  onSave: Props['onSave']; onAddPhase: Props['onAddPhase']; close: () => void;
+function Editor({
+  original,
+  initial,
+  tasks,
+  sections,
+  catalog,
+  labels,
+  save,
+  close,
+}: {
+  original: Task | null;
+  initial: TaskDraft;
+  tasks: Task[];
+  sections: Array<{ id: string; title: string }>;
+  catalog: string[];
+  labels: Labels;
+  save: (draft: TaskDraft, original: Task | null) => Promise<void>;
+  close: () => void;
 }) {
-  const [draft, setDraft] = useState({ ...initial, stages: initial.stages ?? [] });
+  const [draft, setDraft] = useState(initial);
+  const [newSection, setNewSection] = useState("");
+  const [query, setQuery] = useState("");
   const [confirm, setConfirm] = useState(false);
-  const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [newSection, setNewSection] = useState('');
-  const [newStage, setNewStage] = useState('');
-  const pendingStage = newStage.trim();
-  const stagesWithPending = pendingStage ? [...draft.stages, { title: pendingStage, done: false }] : draft.stages;
-  const valid = Boolean(draft.title.trim() && (draft.phase || newSection.trim()) && draft.stages.every(stage => stage.title.trim()));
+  const [error, setError] = useState("");
+  const phase = draft.phase || newSection.trim();
+  const choices = tasks.filter((task) =>
+    task.id !== original?.id &&
+    fold(`${task.id} ${task.title}`).includes(fold(query))
+  );
   const blocked = blockedDependencies(tasks, original);
-  const choices = tasks.filter(item => item.id !== original?.id && fold(item.id + ' ' + item.title).includes(fold(query)));
-  const title = confirm ? labels.confirm : original ? labels.editTask + ' · ' + original.id : labels.addTask;
-
-  function dismiss() {
+  const valid = Boolean(draft.title.trim() && phase);
+  const dismiss = () => {
     if (confirm) setConfirm(false);
-    else if (JSON.stringify({ ...draft, phase: draft.phase || newSection.trim(), stages: stagesWithPending }) !== JSON.stringify(initial)) setConfirm(true);
-    else close();
-  }
-  async function save() {
-    const phase = draft.phase || newSection.trim();
-    if (!valid || !phase || busy) return;
+    else if (JSON.stringify({ ...draft, phase }) !== JSON.stringify(initial)) {
+      setConfirm(true);
+    } else close();
+  };
+  const performSave = async () => {
+    if (!valid || busy) return;
     setBusy(true);
-    setError('');
+    setError("");
     try {
-      const nextDraft = { ...draft, title: draft.title.trim(), phase, stages: stagesWithPending.map(stage => ({ ...stage, title: stage.title.trim() })) };
-      if (!draft.phase) {
-        await onAddPhase(phase);
-        setDraft(nextDraft);
-        setNewStage('');
-      }
-      await onSave(nextDraft, original);
+      await save({
+        ...draft,
+        title: draft.title.trim(),
+        phase,
+        dependencies: [...new Set(draft.dependencies)],
+      }, original);
       close();
     } catch (reason) {
       setError(String(reason));
       setBusy(false);
       setConfirm(false);
     }
-  }
-  return <Modal title={title} dismiss={dismiss} busy={busy} error={error} closeLabel={labels.close} actions={<>
-    {confirm && <Button label={labels.leave} tooltip={labels.leave} isIconOnly size="sm" variant="secondary"
-      icon={<LogOut size={16}/>} onClick={close} isDisabled={busy}/>}
-    <Button label={labels.save} tooltip={labels.save} isIconOnly size="sm" variant="primary" icon={<Check size={17}/>}
-      onClick={() => void save()} isDisabled={!valid || busy}/>
-  </>}>
-    {!confirm && <fieldset className="task-editor-body" disabled={busy}>
-      <div className="task-fields">
-        <label>{labels.title}<input autoFocus value={draft.title} onChange={event => setDraft({ ...draft, title: event.target.value })}/></label>
-        <label>{labels.status}<PopoverSelect ariaLabel={labels.status} value={draft.status} options={statusOptions(labels)}
-          onChange={value => setDraft({ ...draft, status: value as TaskStatus })}/></label>
-        <label>{labels.phase}{phases.length ? <PopoverSelect ariaLabel={labels.phase} value={draft.phase} options={phases.map(phase => ({ value: phase, label: phase }))}
-          placeholder={labels.phase} onChange={phase => setDraft({ ...draft, phase })}/> : <input aria-label={labels.phase} placeholder={labels.phase} value={newSection} onChange={event => setNewSection(event.target.value)}/>}</label>
-      </div>
-      <TagChips labels={labels} tags={draft.tags} catalog={catalog} onChange={tags => setDraft({ ...draft, tags })}/>
-      <fieldset><legend>{labels.stages}</legend>
-        <div className="task-stages">
-          {(draft.stages ?? []).map((stage, index) => <div className="task-stage" key={index}>
-            <input type="checkbox" checked={stage.done} aria-label={stage.title || labels.stages}
-              onChange={event => setDraft({ ...draft, stages: draft.stages.map((item, itemIndex) => itemIndex === index ? { ...item, done: event.target.checked } : item) })}/>
-            <input value={stage.title} aria-label={labels.stageTitle} placeholder={labels.stageTitle}
-              onChange={event => setDraft({ ...draft, stages: draft.stages.map((item, itemIndex) => itemIndex === index ? { ...item, title: event.target.value } : item) })}/>
-            <button type="button" className="task-icon-button" title={labels.removeStage} aria-label={labels.removeStage}
-              onClick={() => setDraft({ ...draft, stages: draft.stages.filter((_, itemIndex) => itemIndex !== index) })}><X size={14}/></button>
-          </div>)}
-          <div className="task-stage task-stage-new">
-            <input value={newStage} aria-label={labels.stageTitle} placeholder={labels.stageTitle} onChange={event => setNewStage(event.target.value)}
-              onKeyDown={event => {
-                if (event.key !== 'Enter' || event.nativeEvent.isComposing || !newStage.trim()) return;
-                event.preventDefault();
-                setDraft({ ...draft, stages: [...draft.stages, { title: newStage.trim(), done: false }] });
-                setNewStage('');
-              }}/>
-            <button type="button" className="task-icon-button" title={labels.addStage} aria-label={labels.addStage}
-              onClick={() => { if (!newStage.trim()) return; setDraft({ ...draft, stages: [...draft.stages, { title: newStage.trim(), done: false }] }); setNewStage(''); }}><Plus size={14}/></button>
+  };
+  return (
+    <Modal
+      labels={labels}
+      title={confirm
+        ? labels.confirm
+        : original
+        ? `${labels.editTask} · ${original.id}`
+        : labels.addTask}
+      dismiss={dismiss}
+      busy={busy}
+      error={error}
+      actions={
+        <>
+          {confirm && (
+            <Button
+              label={labels.leave}
+              tooltip={labels.leave}
+              variant="secondary"
+              size="sm"
+              onClick={close}
+              isDisabled={busy}
+            />
+          )}
+          <Button
+            label={labels.save}
+            tooltip={labels.save}
+            variant="primary"
+            size="sm"
+            isIconOnly
+            icon={<Check size={17} />}
+            onClick={() => void performSave()}
+            isDisabled={!valid || busy}
+          />
+        </>
+      }
+    >
+      {!confirm && (
+        <fieldset className="task-editor-body" disabled={busy}>
+          <div className="task-fields">
+            <label>
+              {labels.title}
+              <input
+                autoFocus
+                value={draft.title}
+                onChange={(event) =>
+                  setDraft({ ...draft, title: event.target.value })}
+              />
+            </label>
+            <label>
+              {labels.status}
+              <PopoverSelect
+                ariaLabel={labels.status}
+                value={draft.status}
+                options={statusOptions(labels)}
+                onChange={(value) =>
+                  setDraft({ ...draft, status: value as TaskStatus })}
+              />
+            </label>
+            <label>
+              Section{sections.length
+                ? (
+                  <PopoverSelect
+                    ariaLabel="Section"
+                    value={draft.phase}
+                    options={sections.map((section) => ({
+                      value: section.id,
+                      label: section.title,
+                    }))}
+                    placeholder="Section"
+                    onChange={(value) => setDraft({ ...draft, phase: value })}
+                  />
+                )
+                : (
+                  <input
+                    value={newSection}
+                    placeholder="Section"
+                    onChange={(event) => setNewSection(event.target.value)}
+                  />
+                )}
+            </label>
           </div>
-        </div>
-      </fieldset>
-      <fieldset><legend>{labels.dependencies}</legend>
-        <input type="search" placeholder={labels.findDependency} aria-label={labels.findDependency} value={query} onChange={event => setQuery(event.target.value)}/>
-        <div className="task-dep-options">{choices.map(other => {
-          const checked = draft.dependencies.includes(other.id);
-          const disabled = !checked && blocked.has(other.id);
-          return <label key={other.id} title={disabled ? labels.cycle : undefined}>
-            <input type="checkbox" checked={checked} disabled={disabled} onChange={() => {
-              const dependencies = checked ? draft.dependencies.filter(id => id !== other.id) : [...draft.dependencies, other.id];
-              setDraft({ ...draft, dependencies });
-            }}/><code>{other.id}</code>{other.title}
-          </label>;
-        })}</div>
-      </fieldset>
-    </fieldset>}
-  </Modal>;
+          <Tags
+            tags={draft.tags}
+            catalog={catalog}
+            labels={labels}
+            change={(tags) => setDraft({ ...draft, tags })}
+          />
+          <fieldset>
+            <legend>{labels.dependencies}</legend>
+            <input
+              type="search"
+              placeholder={labels.findDependency}
+              aria-label={labels.findDependency}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            <div className="task-dep-options">
+              {choices.map((task) => {
+                const checked = draft.dependencies.includes(task.id);
+                return (
+                  <label
+                    key={task.id}
+                    title={!checked && blocked.has(task.id)
+                      ? labels.cycle
+                      : undefined}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={!checked && blocked.has(task.id)}
+                      onChange={() =>
+                        setDraft({
+                          ...draft,
+                          dependencies: checked
+                            ? draft.dependencies.filter((id) => id !== task.id)
+                            : [...draft.dependencies, task.id],
+                        })}
+                    />
+                    <code>{task.id}</code>
+                    {task.title}
+                  </label>
+                );
+              })}
+            </div>
+          </fieldset>
+        </fieldset>
+      )}
+    </Modal>
+  );
 }
 
-function NewPhase({ phases, labels, onAddPhase, close }: {
-  phases: string[]; labels: Labels; onAddPhase: Props['onAddPhase']; close: () => void;
-}) {
-  const [name, setName] = useState('');
-  const [error, setError] = useState('');
+function Confirm(
+  { title, message, confirmLabel, labels, onConfirm, close }: {
+    title: string;
+    message: string;
+    confirmLabel: string;
+    labels: Labels;
+    onConfirm: () => Promise<void>;
+    close: () => void;
+  },
+) {
   const [busy, setBusy] = useState(false);
-  const duplicate = phases.some(phase => fold(phase) === fold(name));
-  const valid = Boolean(name.trim()) && !duplicate;
-  async function save() {
-    if (!valid || busy) return;
-    setBusy(true);
-    setError('');
-    try {
-      await onAddPhase(name.trim());
-      close();
-    } catch (reason) {
-      setBusy(false);
-      setError(String(reason));
-    }
-  }
-  return <Modal title={labels.addPhase} dismiss={close} busy={busy} error={error} closeLabel={labels.close}
-    actions={<Button label={labels.save} tooltip={labels.save} isIconOnly size="sm" variant="primary"
-      icon={<Check size={17}/>} isDisabled={!valid || busy} onClick={() => void save()}/>}>
-    <div className="task-editor-body"><label>{labels.title}
-      <input autoFocus value={name} disabled={busy} onChange={event => setName(event.target.value)}
-        onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void save(); }}/>
-    </label>{duplicate && <small role="status">{labels.duplicatePhase}</small>}</div>
-  </Modal>;
+  const [error, setError] = useState("");
+  return (
+    <Modal
+      labels={labels}
+      title={title}
+      dismiss={close}
+      busy={busy}
+      error={error}
+      actions={
+        <>
+          <Button
+            label={labels.close}
+            tooltip={labels.close}
+            variant="secondary"
+            size="sm"
+            isIconOnly
+            icon={<X size={17} />}
+            onClick={close}
+            isDisabled={busy}
+          />
+          <Button
+            label={confirmLabel}
+            tooltip={confirmLabel}
+            variant="primary"
+            size="sm"
+            isIconOnly
+            icon={<Trash2 size={17} />}
+            onClick={() => {
+              setBusy(true);
+              void onConfirm().then(close).catch((reason) => {
+                setError(String(reason));
+                setBusy(false);
+              });
+            }}
+            isDisabled={busy}
+          />
+        </>
+      }
+    >
+      <div className="task-editor-body">
+        <p>{message}</p>
+      </div>
+    </Modal>
+  );
 }
 
-function AddMenu({ labels, onTask, onSection }: { labels: Labels; onTask: () => void; onSection: () => void }) {
-  return <PopoverSelect value="" ariaLabel={labels.addTask} actionMenu trigger={<Plus size={17}/>} options={[
-    { value: 'section', label: labels.addPhase }, { value: 'task', label: labels.addTask },
-  ]} onChange={value => value === 'section' ? onSection() : onTask()}/>;
-}
-
-function SectionActions({ labels, onDelete }: { labels: Labels; onDelete?: () => void }) {
-  if (!onDelete) return null;
-  return <span className="task-section-actions" onClick={event => event.stopPropagation()}>
-    <Button label={labels.deletePhase} tooltip={labels.deletePhase} variant="ghost" size="sm" isIconOnly
-      icon={<Trash2 size={16}/>} onClick={onDelete}/>
-  </span>;
-}
-
-function DeleteSection({ name, expectedTasks, labels, onConfirm, close }: { name: string; expectedTasks: ExpectedTask[]; labels: Labels; onConfirm: () => Promise<void>; close: () => void }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  return <Modal title={labels.deleteConfirm + ' · ' + name} dismiss={close} busy={busy} error={error} closeLabel={labels.close}
-    actions={<>
-      <Button label={labels.close} tooltip={labels.close} isIconOnly size="sm" variant="secondary" icon={<X size={17}/>} isDisabled={busy} onClick={close}/>
-      <Button label={labels.deletePhase} tooltip={labels.deletePhase} isIconOnly variant="primary" icon={<Trash2 size={17}/>} isDisabled={busy}
-        onClick={() => { setBusy(true); void onConfirm().then(close).catch(reason => { setError(String(reason)); setBusy(false); }); }}/>
-    </>}>
-    <div className="task-editor-body"><p>{expectedTasks.length ? `${labels.deleteCount}: ${expectedTasks.length}. ${labels.deleteWarning}` : labels.deleteEmpty}</p></div>
-  </Modal>;
-}
-
-type Editor = { original: Task | null; initial: TaskDraft };
-type DashboardRow = Task | { phase: string; empty: true };
-type DeleteRequest = { name: string; expectedTasks: ExpectedTask[] };
-
-export function TaskDashboard({ tasks, phases, locale = 'en', selectedSection = null, onSave, onAddPhase, onDeletePhase, requestAction, onActionConsumed }: Props) {
+type DashboardProps = {
+  sections: TaskSection[];
+  revision: string;
+  locale?: keyof typeof copy;
+  onSaveItem: (
+    sectionId: string,
+    item: TaskItem,
+    original: TaskItem | null,
+    expectedRevision: string,
+  ) => Promise<void>;
+  onMoveItem?: (
+    fromSectionId: string,
+    toSectionId: string,
+    item: TaskItem,
+    expectedRevision: string,
+  ) => Promise<void>;
+  onAddSection: (title: string, expectedRevision: string) => Promise<void>;
+  onDeleteSection: (
+    section: TaskSection,
+    expectedRevision: string,
+  ) => Promise<void>;
+  onDeleteItem?: (
+    section: TaskSection,
+    item: TaskItem,
+    expectedRevision: string,
+  ) => Promise<void>;
+};
+export function TaskDocumentDashboard(
+  {
+    sections,
+    revision,
+    locale = "en",
+    onSaveItem,
+    onMoveItem,
+    onAddSection,
+    onDeleteSection,
+    onDeleteItem,
+  }: DashboardProps,
+) {
   const labels = copy[locale];
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState("all");
+  const [sort, setSort] = useState<"id" | "title" | "status">("id");
   const [collapsed, setCollapsed] = useState(new Set<string>());
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState('all');
-  const [sort, setSort] = useState('id');
-  const [editor, setEditor] = useState<Editor | null>(null);
-  const [newPhase, setNewPhase] = useState<'phase' | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const [deleteSection, setDeleteSection] = useState<DeleteRequest | null>(null);
-  const handledAction = useRef<number | null>(null);
-  const grid = useRef<HTMLDivElement>(null);
-  const allPhases = [...new Set([...phases, ...tasks.map(task => task.phase)])];
-  const displayedPhases = selectedSection ? allPhases.filter(section => section === selectedSection) : allPhases;
-  const knownTags = new Map<string, string>();
-  for (const tag of tasks.flatMap(task => task.tags)) {
-    if (!knownTags.has(fold(tag))) knownTags.set(fold(tag), tag);
-  }
-  const catalog = [...knownTags.values()].sort((a, b) => a.localeCompare(b, locale));
-
-  function openDelete(name: string) {
-    setDeleteSection({ name, expectedTasks: tasks.filter(task => task.phase === name).map(({ id, revision }) => ({ id, revision })) });
-  }
-
-  useEffect(() => {
-    if (!requestAction || handledAction.current === requestAction.serial) return;
-    handledAction.current = requestAction.serial;
-    if (requestAction.kind === 'section') setNewPhase('phase');
-    else if (requestAction.kind === 'task') {
-      const phase = selectedSection && allPhases.includes(selectedSection) ? selectedSection : allPhases[0] ?? '';
-      create(phase);
-    } else if (requestAction.kind === 'deleteSection' && selectedSection && allPhases.includes(selectedSection)) {
-      openDelete(selectedSection);
-    }
-    onActionConsumed?.(requestAction.serial);
-  }, [requestAction, selectedSection, allPhases, onActionConsumed]);
-
+  const [editor, setEditor] = useState<
+    { section: TaskSection; item: TaskItem | null; revision: string } | null
+  >(null);
+  const [newSection, setNewSection] = useState(false);
+  const [deleteSection, setDeleteSection] = useState<
+    { section: TaskSection; revision: string } | null
+  >(null);
+  const [deleteItem, setDeleteItem] = useState<
+    { section: TaskSection; item: TaskItem; revision: string } | null
+  >(null);
+  const [inlineError, setInlineError] = useState("");
+  const flat = sections.flatMap((section) =>
+    section.items.map((item) => ({
+      ...item,
+      phase: section.title,
+      revision: "",
+      dependencies: item.prerequisites,
+    }))
+  );
+  const terms = fold(query).split(/\s+/).filter(Boolean);
+  const catalog = [
+    ...new Map(flat.flatMap((item) => item.tags).map((tag) => [fold(tag), tag]))
+      .values(),
+  ];
+  const visible = (item: Task) =>
+    (filter === "unfinished"
+      ? item.status !== "done"
+      : filter === "all" || filter === item.status) &&
+    terms.every((term) =>
+      fold(
+        [
+          item.id,
+          item.title,
+          item.phase,
+          labels.statuses[item.status],
+          ...item.tags,
+          ...item.dependencies,
+        ].join(" "),
+      ).includes(term)
+    );
+  const openEditor = (section: TaskSection, item: TaskItem | null) =>
+    setEditor({ section, item, revision });
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || editor || newPhase || deleteSection) return;
+      if (
+        !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey ||
+        editor || newSection || deleteSection || deleteItem
+      ) return;
       const target = event.target as HTMLElement | null;
-      if (target?.closest('dialog, [role="dialog"], .new-note-backdrop') || document.querySelector('dialog[open], [role="dialog"], .new-note-backdrop') || target?.isContentEditable) return;
-      if (target?.matches('input, textarea, select') && !target.closest('.task-search')) return;
-      if (event.code === 'KeyS' || event.key.toLowerCase() === 's') {
+      if (
+        target?.closest('dialog, [role="dialog"]') || target?.isContentEditable
+      ) return;
+      if (event.key.toLowerCase() === "s") {
         event.preventDefault();
-        setNewPhase('phase');
-      } else if (event.code === 'KeyT' || event.key.toLowerCase() === 't') {
+        setNewSection(true);
+      }
+      if (event.key.toLowerCase() === "t") {
         event.preventDefault();
-        if (allPhases.length) create(selectedSection && allPhases.includes(selectedSection) ? selectedSection : allPhases[0]);
-        else create('');
+        const section = sections[0];
+        if (section) openEditor(section, null);
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [allPhases, deleteSection, editor, newPhase, selectedSection]);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    deleteItem,
+    deleteSection,
+    editor,
+    newSection,
+    sections,
+  ]);
+  return (
+    <section className="task-dashboard" aria-label={labels.item}>
+      <div className="task-toolbar">
+        <label className="task-search">
+          <Search size={15} />
+          <input
+            type="search"
+            placeholder={labels.search}
+            aria-label={labels.search}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
+        <label>
+          <Filter size={15} />
+          <PopoverSelect
+            ariaLabel={labels.filter}
+            value={filter}
+            options={[{ value: "all", label: labels.all }, {
+              value: "unfinished",
+              label: labels.unfinished,
+            }, ...statusOptions(labels)]}
+            onChange={setFilter}
+          />
+        </label>
+        <PopoverSelect
+          value=""
+          ariaLabel={labels.addTask}
+          actionMenu
+          trigger={<Plus size={17} />}
+          options={[{ value: "section", label: labels.addPhase }, {
+            value: "task",
+            label: labels.addTask,
+          }]}
+          onChange={(value) => {
+            if (value === "section") setNewSection(true);
+            else {
+              const section = sections[0];
+              if (section) openEditor(section, null);
+            }
+          }}
+        />
+        <label>
+          <PopoverSelect
+            ariaLabel={labels.sort}
+            value={sort}
+            options={[{ value: "id", label: labels.sortById }, {
+              value: "title",
+              label: labels.sortByTitle,
+            }, { value: "status", label: labels.sortByStatus }]}
+            onChange={(value) => setSort(value as typeof sort)}
+          />
+        </label>
+      </div>
+      <div className="task-sections">
+        {sections.map((section) => {
+          const items = section.items.filter((item) =>
+            visible({
+              ...item,
+              phase: section.title,
+              revision: "",
+              dependencies: item.prerequisites,
+            })
+          ).sort((a, b) =>
+            sort === "title"
+              ? a.title.localeCompare(b.title)
+              : sort === "status"
+              ? statusOrder.indexOf(a.status) - statusOrder.indexOf(b.status)
+              : a.id.localeCompare(b.id, undefined, { numeric: true })
+          );
+          const done = section.items.filter((item) =>
+            item.status === "done"
+          ).length;
+          const planned =
+            section.items.filter((item) => item.status !== "discussion").length;
+          const isCollapsed = collapsed.has(section.id);
+          return (
+            <section className="task-section" key={section.id}>
+              <header className="task-section-heading">
+                <button
+                  className="task-section-toggle"
+                  type="button"
+                  aria-expanded={!isCollapsed}
+                  onClick={() =>
+                    setCollapsed((current) => {
+                      const next = new Set(current);
+                      if (next.has(section.id)) next.delete(section.id);
+                      else next.add(section.id);
+                      return next;
+                    })}
+                >
+                  <span>{section.title}</span>
+                  <span className="task-progress" title={labels.progress}>
+                    {planned ? `${done}/${planned}` : "—"}
+                    {planned > 0 && (
+                      <progress
+                        aria-label={labels.progress}
+                        value={done}
+                        max={planned}
+                      />
+                    )}
+                  </span>
+                </button>
+                <span className="task-section-actions">
+                  <Button
+                    label={labels.addTask}
+                    tooltip={labels.addTask}
+                    variant="ghost"
+                    size="sm"
+                    isIconOnly
+                    icon={<Plus size={15} />}
+                    onClick={() => openEditor(section, null)}
+                  />
+                  <Button
+                    label={labels.deletePhase}
+                    tooltip={labels.deletePhase}
+                    variant="ghost"
+                    size="sm"
+                    isIconOnly
+                    icon={<Trash2 size={15} />}
+                    onClick={() => setDeleteSection({ section, revision })}
+                  />
+                </span>
+              </header>
+              {!isCollapsed && (
+                <div
+                  className="task-items"
+                  onClick={(event) => {
+                    const target = event.target as HTMLElement;
+                    if (
+                      target.closest(
+                        "button, input, select, [role=combobox], [role=option]",
+                      )
+                    ) return;
+                    const row = target.closest("tr");
+                    const id = row?.querySelector<HTMLElement>(
+                      "[data-task-id]",
+                    )?.dataset.taskId;
+                    const item = id
+                      ? section.items.find((value) => value.id === id)
+                      : undefined;
+                    if (item) openEditor(section, item);
+                  }}
+                >
+                  {items.length > 0 && (
+                    <Table<TaskItem>
+                      data={items}
+                      idKey="id"
+                      density="balanced"
+                      dividers="rows"
+                      hasHover
+                      columns={[
+                        {
+                          key: "title",
+                          header: labels.item,
+                          width: proportional(3),
+                          renderCell: (item) => (
+                            <button
+                              className="task-item-main"
+                              type="button"
+                              data-task-id={item.id}
+                              onClick={() => openEditor(section, item)}
+                            >
+                              <code>{item.id}</code>
+                              <strong>{item.title}</strong>
+                            </button>
+                          ),
+                        },
+                        {
+                          key: "status",
+                          header: labels.status,
+                          width: proportional(1.2),
+                          renderCell: (item) => (
+                            <label className={`task-status ${item.status}`}>
+                              <i />
+                              <PopoverSelect
+                                ariaLabel={`${labels.status} ${item.id}`}
+                                value={item.status}
+                                options={statusOptions(labels)}
+                                onChange={(value) => {
+                                  setInlineError("");
+                                  void onSaveItem(
+                                    section.id,
+                                    { ...item, status: value as TaskStatus },
+                                    item,
+                                    revision,
+                                  ).catch((reason) =>
+                                    setInlineError(String(reason))
+                                  );
+                                }}
+                              />
+                            </label>
+                          ),
+                        },
+                        {
+                          key: "tags",
+                          header: labels.tags,
+                          width: proportional(1.5),
+                          renderCell: (item) => (
+                            <div className="task-item-tags">
+                              {item.tags.map((tag) => (
+                                <span key={tag}>#{tag}</span>
+                              ))}
+                            </div>
+                          ),
+                        },
+                        {
+                          key: "dependencies",
+                          header: labels.dependencies,
+                          width: proportional(1.2),
+                          renderCell: (item) => (
+                            <div className="task-item-dependencies">
+                              {item.prerequisites.map((id) => {
+                                const target = flat.find((other) =>
+                                  other.id === id
+                                );
+                                if (!target) return <code key={id}>{id}</code>;
+                                const owner = sections.find((value) =>
+                                  value.items.some((candidate) =>
+                                    candidate.id === id
+                                  )
+                                );
+                                return (
+                                  <button
+                                    className="task-link"
+                                    type="button"
+                                    key={id}
+                                    title={target.title}
+                                    onClick={() => {
+                                      const item = owner?.items.find(
+                                        (candidate) => candidate.id === id,
+                                      );
+                                      if (owner && item) {
+                                        openEditor(owner, item);
+                                      }
+                                    }}
+                                  >
+                                    {id}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ),
+                        },
+                        {
+                          key: "actions",
+                          header: "",
+                          width: proportional(.7),
+                          renderCell: (item) => (
+                            <span className="task-section-actions">
+                              {onDeleteItem && (
+                                <Button
+                                  label={labels.deleteTask}
+                                  tooltip={labels.deleteTask}
+                                  variant="ghost"
+                                  size="sm"
+                                  isIconOnly
+                                  icon={<Trash2 size={15} />}
+                                  onClick={() =>
+                                    setDeleteItem({ section, item, revision })}
+                                />
+                              )}
+                            </span>
+                          ),
+                        },
+                      ]}
+                    />
+                  )}
+                  {!items.length && (
+                    <p className="task-muted">
+                      {terms.length || filter !== "all"
+                        ? labels.noResults
+                        : labels.noTasks}
+                    </p>
+                  )}
+                </div>
+              )}
+            </section>
+          );
+        })}
+        {!sections.length && (
+          <div className="task-empty">
+            <p>{labels.noTasks}</p>
+          </div>
+        )}
+      </div>
+      {editor && (
+        <Editor
+          original={editor.item
+            ? {
+              ...editor.item,
+              phase: editor.section.id,
+              revision: "",
+              dependencies: editor.item.prerequisites,
+            }
+            : null}
+          initial={{
+            title: editor.item?.title ?? "",
+            phase: editor.section.id,
+            status: editor.item?.status ?? "planned",
+            tags: editor.item?.tags ?? [],
+            dependencies: editor.item?.prerequisites ?? [],
+          }}
+          tasks={flat}
+          sections={sections.map((section) => ({
+            id: section.id,
+            title: section.title,
+          }))}
+          catalog={catalog}
+          labels={labels}
+          save={async (draft, original) => {
+            const item = {
+              id: original?.id ?? "",
+              title: draft.title,
+              status: draft.status,
+              tags: draft.tags,
+              prerequisites: draft.dependencies,
+            } satisfies TaskItem;
+            const target = sections.find((section) =>
+              section.id === draft.phase
+            );
+            if (
+              original && target && target.id !== editor.section.id &&
+              onMoveItem
+            ) {
+              return onMoveItem(
+                editor.section.id,
+                target.id,
+                item,
+                editor.revision,
+              );
+            }
+            return onSaveItem(
+              editor.section.id,
+              item,
+              original ? editor.item : null,
+              editor.revision,
+            );
+          }}
+          close={() => setEditor(null)}
+        />
+      )} {newSection && (
+        <NewSection
+          labels={labels}
+          sections={sections}
+          onAdd={(title) => onAddSection(title, revision)}
+          close={() => setNewSection(false)}
+        />
+      )} {deleteSection && (
+        <Confirm
+          labels={labels}
+          title={`${labels.deleteConfirm} · ${deleteSection.section.title}`}
+          message={deleteSection.section.items.length
+            ? `${labels.deleteCount}: ${deleteSection.section.items.length}. ${labels.deleteWarning}`
+            : labels.deleteEmpty}
+          confirmLabel={labels.deletePhase}
+          onConfirm={() =>
+            onDeleteSection(deleteSection.section, deleteSection.revision)}
+          close={() => setDeleteSection(null)}
+        />
+      )} {deleteItem && onDeleteItem && (
+        <Confirm
+          labels={labels}
+          title={`${labels.deleteTaskConfirm} · ${deleteItem.item.id}`}
+          message={labels.deleteTaskWarning}
+          confirmLabel={labels.deleteTask}
+          onConfirm={() =>
+            onDeleteItem(
+              deleteItem.section,
+              deleteItem.item,
+              deleteItem.revision,
+            )}
+          close={() => setDeleteItem(null)}
+        />
+      )}
+      {inlineError && <p className="task-error" role="alert">{inlineError}</p>}
+    </section>
+  );
+}
 
-  function create(phase: string) {
-    setEditor({ original: null, initial: { title: '', phase, status: 'planned', tags: [], dependencies: [], stages: [] } });
-  }
-  function edit(task: Task) {
-    setEditor({ original: task, initial: { title: task.title, phase: task.phase, status: task.status, tags: task.tags, dependencies: task.dependencies, stages: task.stages ?? [] } });
-  }
-  function openRow(event: React.MouseEvent<HTMLDivElement>) {
-    const target = event.target as HTMLElement;
-    if (target.closest('dialog, .popover-select, .task-section-actions, .task-link')) return;
-    if (target.closest('button, a, input, textarea, select')) return;
-    const row = target.closest('tr');
-    const taskId = row?.querySelector<HTMLElement>('[data-task-id]')?.dataset.taskId;
-    if (!taskId) return;
-    const task = tasks.find(item => item.id === taskId);
-    if (task) edit(task);
-  }
-  async function changeStatus(task: Task, status: TaskStatus) {
-    setSaving(true);
-    setError('');
-    try {
-      await onSave({ title: task.title, phase: task.phase, tags: task.tags, dependencies: task.dependencies, stages: task.stages ?? [], status }, task);
-    } catch (reason) {
-      setError(String(reason));
-    } finally {
-      setSaving(false);
-    }
-  }
-  const terms = fold(query).split(/\s+/).filter(Boolean);
-  const visible = tasks.filter(task => {
-    if (selectedSection && task.phase !== selectedSection) return false;
-    if (filter === 'unfinished' ? task.status === 'done' : filter !== 'all' && filter !== task.status) return false;
-    const searchable = fold([task.id, task.title, labels.statuses[task.status], task.phase,
-      ...task.tags.map(tag => '#' + tag), ...task.dependencies].join(' '));
-    return terms.every(term => searchable.includes(term));
-  }).sort((a, b) => {
-    if (sort === 'title') return a.title.localeCompare(b.title, locale);
-    if (sort === 'status' && a.status !== b.status) return statusOrder.indexOf(a.status) - statusOrder.indexOf(b.status);
-    return a.id.localeCompare(b.id, locale, { numeric: true });
-  });
-
-  const rows: DashboardRow[] = [...visible];
-  const totals = new Map<string, { planned: number; done: number }>();
-  for (const task of tasks) {
-    const count = totals.get(task.phase) ?? { planned: 0, done: 0 };
-    if (task.status !== 'discussion') count.planned++;
-    if (task.status === 'done') count.done++;
-    totals.set(task.phase, count);
-  }
-  if (!terms.length && filter === 'all') {
-    for (const phase of displayedPhases) if (!totals.has(phase)) rows.push({ phase, empty: true });
-  }
-  const grouped = useTableGroupedRows<DashboardRow>({
-    data: rows, groupOrder: displayedPhases, groupBy: row => row.phase,
-    getRowKey: row => 'empty' in row ? 'empty:' + row.phase : row.id,
-    collapsedGroups: collapsed,
-    onToggleGroup: phase => setCollapsed(current => {
-      const next = new Set(current);
-      if (next.has(phase)) next.delete(phase); else next.add(phase);
-      return next;
-    }),
-    renderGroupHeader: phase => {
-      const { planned, done } = totals.get(phase) ?? { planned: 0, done: 0 };
-      return <span className="task-phase"><strong>{phase}</strong><span className="task-phase-side">
-        {planned > 0 && <span className="task-progress" title={labels.progress}><progress aria-label={labels.progress} value={done} max={planned}/>{`${done} / ${planned}`}</span>}
-        <SectionActions labels={labels} onDelete={onDeletePhase ? () => openDelete(phase) : undefined}/>
-      </span></span>;
-    },
-  });
-  const columns: TableColumn<DashboardRow>[] = [
-    { key: 'title', header: labels.task, width: proportional(4), renderCell: row => 'empty' in row
-      ? <span className="task-muted">{labels.noTasks}</span>
-      : <button className="task-name" data-task-id={row.id} onClick={() => edit(row)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); edit(row); } }}><code>{row.id}</code><b>{row.title}</b></button> },
-    { key: 'status', header: labels.status, width: proportional(2), renderCell: row => 'empty' in row ? null :
-      <label className={'task-status ' + row.status}><i/><PopoverSelect ariaLabel={labels.status + ' ' + row.id} value={row.status} options={statusOptions(labels)} disabled={saving}
-        onChange={value => void changeStatus(row, value as TaskStatus)}/></label> },
-    { key: 'stages', header: labels.stages, width: proportional(1.2), renderCell: row => 'empty' in row ? null : (() => {
-      const stages = Array.isArray(row.stages) ? row.stages : [];
-      const done = stages.filter(stage => stage.done).length;
-      return <span className="task-stage-progress" title={labels.stages}>{stages.length ? `${done}/${stages.length}` : '—'}</span>;
-    })() },
-    { key: 'tags', header: labels.tags, width: proportional(2), renderCell: row => 'tags' in row &&
-      <div className="task-chips">{row.tags.map(tag => <span key={tag}>#{tag}</span>)}</div> },
-    { key: 'dependencies', header: labels.dependencies, width: proportional(1.5), renderCell: row => {
-      if (!('dependencies' in row)) return null;
-      if (!row.dependencies.length) return <span className="task-muted">—</span>;
-      return row.dependencies.map(id => {
-        const other = tasks.find(task => task.id === id);
-        return other ? <button key={id} className="task-link" onClick={() => edit(other)} title={other.title}>{id}</button> : <code key={id}>{id}</code>;
-      });
-    } },
-  ];
-  return <section className="task-dashboard">
-    <div className="task-toolbar">
-      <label className="task-search"><Search size={15}/><input type="search" placeholder={labels.search} aria-label={labels.search}
-        value={query} onChange={event => setQuery(event.target.value)}/></label>
-      <label><Filter size={15}/><PopoverSelect ariaLabel={labels.filter} value={filter} options={[{ value: 'all', label: labels.all }, { value: 'unfinished', label: labels.unfinished }, ...statusOptions(labels)]} onChange={setFilter}/></label>
-      <label><ArrowDownWideNarrow size={15}/><PopoverSelect ariaLabel={labels.sort} value={sort} options={[{ value: 'id', label: labels.byId }, { value: 'title', label: labels.byTitle }, { value: 'status', label: labels.byStatus }]} onChange={setSort}/></label>
-      <AddMenu labels={labels} onSection={() => setNewPhase('phase')} onTask={() => allPhases.length ? create(selectedSection && allPhases.includes(selectedSection) ? selectedSection : allPhases[0]) : create('')}/>
-    </div>
-    {error && <p className="task-error" role="alert">{error}</p>}
-    <div className="task-grid" ref={grid} onClick={openRow}><Table<DashboardRow> data={grouped.data} idKey={grouped.idKey} columns={columns}
-      plugins={{ grouped: grouped.plugin }} density="balanced" dividers="rows" hasHover/>
-      {!rows.length && <p>{terms.length || filter !== 'all' ? labels.noResults : labels.noTasks}</p>}
-    </div>
-    {editor && <TaskEditor {...editor} tasks={tasks} phases={allPhases} catalog={catalog} labels={labels} onSave={onSave} onAddPhase={onAddPhase} close={() => setEditor(null)}/>}
-    {newPhase && <NewPhase phases={allPhases} labels={labels} onAddPhase={onAddPhase} close={() => setNewPhase(null)}/>}
-    {deleteSection && onDeletePhase && <DeleteSection name={deleteSection.name} expectedTasks={deleteSection.expectedTasks} labels={labels}
-      onConfirm={() => onDeletePhase(deleteSection.name, deleteSection.expectedTasks)} close={() => setDeleteSection(null)}/>}
-  </section>;
+function NewSection(
+  { labels, sections, onAdd, close }: {
+    labels: Labels;
+    sections: TaskSection[];
+    onAdd: (name: string) => Promise<void>;
+    close: () => void;
+  },
+) {
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const valid = Boolean(name.trim()) &&
+    !sections.some((section) => fold(section.title) === fold(name));
+  return (
+    <Modal
+      labels={labels}
+      title={labels.addPhase}
+      dismiss={close}
+      busy={busy}
+      error={error}
+      actions={
+        <Button
+          label={labels.save}
+          tooltip={labels.save}
+          variant="primary"
+          size="sm"
+          isIconOnly
+          icon={<Check size={17} />}
+          isDisabled={!valid || busy}
+          onClick={() => {
+            setBusy(true);
+            void onAdd(name.trim()).then(close).catch((reason) => {
+              setError(String(reason));
+              setBusy(false);
+            });
+          }}
+        />
+      }
+    >
+      <div className="task-editor-body">
+        <label>
+          {labels.title}
+          <input
+            autoFocus
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </label>
+      </div>
+    </Modal>
+  );
 }
