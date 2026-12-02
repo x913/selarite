@@ -1,4 +1,5 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
+import type { Task, TaskDraft } from './TaskDashboard';
 import { open } from '@tauri-apps/plugin-dialog';
 
 export type LibrarySummary = {
@@ -123,6 +124,20 @@ export async function getLibraryTree(path: string): Promise<LibraryEntry[]> {
 }
 export async function getRecentNotes(path: string): Promise<RecentNote[]> { return invoke<RecentNote[]>('recent_notes', { path }); }
 export async function getNoteSummaries(path: string): Promise<NoteSummary[]> { return invoke<NoteSummary[]>('note_summaries', { path }); }
+
+export type TaskBoard = { tasks: Task[]; phases: string[] };
+
+export function getTaskBoard(path: string) {
+  return invoke<TaskBoard>('task_board', { path });
+}
+
+export function saveTask(path: string, draft: TaskDraft, original: Task | null) {
+  return invoke<Task>('save_task', { path, draft, id: original?.id ?? null, expectedRevision: original?.revision ?? null });
+}
+
+export function addTaskPhase(path: string, name: string) {
+  return invoke<void>('add_task_phase', { path, name });
+}
 
 export async function getLibraryTemplates(path: string): Promise<string[]> {
   return invoke<string[]>('library_templates', { path });

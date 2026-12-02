@@ -1,0 +1,59 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { TaskDashboard, type Task, type TaskDraft } from './TaskDashboard';
+import { addTaskPhase, getTaskBoard, saveTask, type TaskBoard } from './desktop';
+
+const taskLocale = navigator.language.toLowerCase().startsWith('ru') ? 'ru' : 'en';
+export const tasksLabel = taskLocale === 'ru' ? 'Задачи' : 'Tasks';
+
+export default function TaskWorkspace({ path, tags }: { path: string; tags: string[] }) {
+  const [board, setBoard] = useState<TaskBoard | null>(null);
+  const [error, setError] = useState('');
+  const request = useRef(0);
+  const refresh = useCallback(async () => {
+    const version = ++request.current;
+    try {
+      const next = await getTaskBoard(path);
+      if (version !== request.current) return;
+      setBoard(next);
+      setError('');
+    } catch (reason) {
+      if (version === request.current) setError(String(reason));
+    }
+  }, [path]);
+
+  useEffect(() => {
+    let timer = 0;
+    let active = true;
+    const schedule = async () => {
+      if (!document.hidden) await refresh();
+      if (active) timer = window.setTimeout(schedule, 4000);
+    };
+    // MCP runs in a separate process. Read again after each completed poll.
+    void schedule();
+    const refreshVisible = () => { if (!document.hidden) void refresh(); };
+    document.addEventListener('visibilitychange', refreshVisible);
+    window.addEventListener('focus', refreshVisible);
+    return () => {
+      active = false;
+      request.current++;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refreshVisible);
+      window.removeEventListener('focus', refreshVisible);
+    };
+  }, [refresh]);
+
+  const onSave = async (draft: TaskDraft, original: Task | null) => {
+    await saveTask(path, draft, original);
+    await refresh();
+  };
+  const onAddPhase = async (name: string) => {
+    await addTaskPhase(path, name);
+    await refresh();
+  };
+
+  return <section className="task-workspace" aria-label={tasksLabel}>
+    {error && <p role="alert">{error}</p>}
+    {board && <TaskDashboard tasks={board.tasks} phases={board.phases} tags={tags} locale={taskLocale}
+      onSave={onSave} onAddPhase={onAddPhase} />}
+  </section>;
+}

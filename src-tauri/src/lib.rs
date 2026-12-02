@@ -1,3 +1,5 @@
+mod tasks;
+
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -2430,7 +2432,7 @@ fn mcp_connection_config(path: String) -> Result<McpConnectionConfig, String> {
             root.to_string_lossy().into_owned(),
         ],
         library_path: root.to_string_lossy().into_owned(),
-        access: "Notes read-only; flashcards read/write".to_owned(),
+        access: "Notes read-only; flashcards and tasks read/write".to_owned(),
     })
 }
 
@@ -2724,6 +2726,42 @@ pub mod mcp {
         pub expected_revision: u64,
     }
 
+    #[derive(Debug, Deserialize, schemars::JsonSchema)]
+    pub struct AddTaskPhaseParams {
+        /// Name of the new task phase as it should appear on the dashboard.
+        pub name: String,
+    }
+
+    #[derive(Debug, Deserialize, schemars::JsonSchema)]
+    pub struct CreateTaskParams {
+        pub title: String,
+        /// An existing phase name returned by list_tasks.
+        pub phase: String,
+        /// One of discussion, planned, active, or done. Defaults to planned.
+        pub status: Option<String>,
+        #[serde(default)]
+        pub tags: Vec<String>,
+        /// IDs of tasks that this task depends on.
+        #[serde(default)]
+        pub dependencies: Vec<String>,
+    }
+
+    #[derive(Debug, Deserialize, schemars::JsonSchema)]
+    pub struct UpdateTaskParams {
+        /// Stable task ID from list_tasks.
+        pub id: String,
+        /// Task revision from list_tasks or the last successful write.
+        pub expected_revision: String,
+        pub title: Option<String>,
+        pub phase: Option<String>,
+        /// One of discussion, planned, active, or done.
+        pub status: Option<String>,
+        /// Replacement tag list. Omit to keep current tags.
+        pub tags: Option<Vec<String>>,
+        /// Replacement list of prerequisite IDs. Omit to keep current dependencies.
+        pub dependencies: Option<Vec<String>>,
+    }
+
     #[derive(Clone)]
     pub struct SelariteMcp {
         library_root: PathBuf,
@@ -2767,6 +2805,70 @@ pub mod mcp {
 
     #[tool_router(server_handler)]
     impl SelariteMcp {
+        #[tool(
+            description = "Read the selected library's task dashboard, including phases in display order, task IDs, titles, statuses, tags, prerequisite IDs, and revisions."
+        )]
+        fn list_tasks(&self) -> String {
+            Self::tool_result(tasks::board(&self.library_root))
+        }
+
+        #[tool(description = "Add a named phase to the selected library's task dashboard.")]
+        fn add_task_phase(&self, Parameters(params): Parameters<AddTaskPhaseParams>) -> String {
+            Self::tool_result(
+                tasks::add_phase(&self.library_root, &params.name)
+                    .map(|()| serde_json::json!({ "phase": params.name.trim() })),
+            )
+        }
+
+        #[tool(
+            description = "Create a Markdown task in an existing phase of the selected library. Returns the stored task and its revision."
+        )]
+        fn create_task(&self, Parameters(params): Parameters<CreateTaskParams>) -> String {
+            let draft = tasks::TaskDraft {
+                title: params.title,
+                phase: params.phase,
+                status: params.status.unwrap_or_else(|| "planned".to_owned()),
+                tags: params.tags,
+                dependencies: params.dependencies,
+            };
+            Self::tool_result(tasks::save(&self.library_root, draft, None, None))
+        }
+
+        #[tool(
+            description = "Update the supplied fields of an existing task. Use expected_revision from list_tasks to protect concurrent edits. Returns the stored task and its new revision."
+        )]
+        fn update_task(&self, Parameters(params): Parameters<UpdateTaskParams>) -> String {
+            Self::tool_result((|| {
+                let mut draft = tasks::board(&self.library_root)?
+                    .tasks
+                    .into_iter()
+                    .find(|task| task.id == params.id)
+                    .ok_or_else(|| format!("Unknown task: {}", params.id))?
+                    .draft;
+                if let Some(title) = params.title {
+                    draft.title = title;
+                }
+                if let Some(phase) = params.phase {
+                    draft.phase = phase;
+                }
+                if let Some(status) = params.status {
+                    draft.status = status;
+                }
+                if let Some(tags) = params.tags {
+                    draft.tags = tags;
+                }
+                if let Some(dependencies) = params.dependencies {
+                    draft.dependencies = dependencies;
+                }
+                tasks::save(
+                    &self.library_root,
+                    draft,
+                    Some(&params.id),
+                    Some(&params.expected_revision),
+                )
+            })())
+        }
+
         #[tool(
             description = "Search the selected Selarite library by title, full note text, brief, and tags. This tool does not modify notes."
         )]
@@ -2937,6 +3039,50 @@ pub mod mcp {
             ))
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use serde_json::{json, Value};
+
+        #[test]
+        fn task_status_patch_keeps_other_fields_and_rejects_stale_revision() {
+            let root = std::env::temp_dir().join(format!("selarite-mcp-test-{}", Uuid::new_v4()));
+            fs::create_dir_all(root.join(SELARITE_DIRECTORY)).unwrap();
+            fs::write(root.join(MARKER_FILE), "{}").unwrap();
+            let server = SelariteMcp::new(root.clone());
+            let name = "NPC";
+            let result =
+                server.add_task_phase(Parameters(AddTaskPhaseParams { name: name.into() }));
+            assert_eq!(
+                serde_json::from_str::<Value>(&result).unwrap()["phase"],
+                name
+            );
+            let created: Value =
+                serde_json::from_str(&server.create_task(Parameters(CreateTaskParams {
+                    title: "Work schedules".into(),
+                    phase: name.into(),
+                    status: None,
+                    tags: vec!["simulation".into()],
+                    dependencies: Vec::new(),
+                })))
+                .unwrap();
+            let patch = json!({
+                "id": created["id"], "expected_revision": created["revision"], "status": "done"
+            });
+            let update =
+                || server.update_task(Parameters(serde_json::from_value(patch.clone()).unwrap()));
+            let updated: Value = serde_json::from_str(&update()).unwrap();
+            assert_eq!(updated["status"], "done");
+            assert_eq!(updated["tags"], json!(["simulation"]));
+            assert_eq!(updated["title"], created["title"]);
+            let stale: Value = serde_json::from_str(&update()).unwrap();
+            assert!(stale["error"].is_string());
+            let board: Value = serde_json::from_str(&server.list_tasks()).unwrap();
+            assert_eq!(board["tasks"], json!([updated]));
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
 }
 
 pub fn run_mcp_server(library_path: &str) -> Result<(), String> {
@@ -2986,6 +3132,9 @@ pub fn run() {
             reveal_in_finder,
             git_overview,
             mcp_connection_config,
+            tasks::task_board,
+            tasks::add_task_phase,
+            tasks::save_task,
             list_flashcards,
             create_flashcard,
             update_flashcard,

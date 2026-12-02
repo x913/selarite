@@ -3102,12 +3102,14 @@ dependencies = [
  "rmcp",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-fs",
  "time",
  "tokio",
+ "toml 0.8.2",
  "uuid",
 ]
 
