@@ -4,14 +4,18 @@
   "version": "0.2.0",
   "type": "module",
   "scripts": {
+    "predev": "node scripts/prepare-excalidraw-assets.mjs",
     "dev": "vite",
+    "prebuild": "node scripts/prepare-excalidraw-assets.mjs",
     "build": "tsc -b && vite build",
+    "pretauri": "node scripts/prepare-excalidraw-assets.mjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },
   "dependencies": {
     "@astryxdesign/core": "^0.1.0",
     "@astryxdesign/theme-neutral": "^0.1.0",
+    "@excalidraw/excalidraw": "^0.18.1",
     "@milkdown/crepe": "^7.17.1",
     "@tauri-apps/api": "^2.0.0",
     "@tauri-apps/plugin-dialog": "^2.0.0",

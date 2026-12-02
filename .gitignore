@@ -1,4 +1,5 @@
 node_modules/
 dist/
+public/excalidraw/fonts/
 src-tauri/target/
 .DS_Store

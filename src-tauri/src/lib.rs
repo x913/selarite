@@ -1,5 +1,6 @@
 mod tasks;
 mod search;
+mod drawing;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -1929,10 +1930,17 @@ fn entry_tree(root: &Path, current: &Path) -> Result<Vec<LibraryEntry>, String> 
         if name == ".git" || name == SELARITE_DIRECTORY || name == MARKER_FILE {
             continue;
         }
+        let managed_diagrams = root.join("assets").join("diagrams");
+        if path == managed_diagrams {
+            continue;
+        }
         let file_type = entry
             .file_type()
             .map_err(|error| format!("Could not inspect {name}: {error}"))?;
         if file_type.is_dir() {
+            if current == root && name == "assets" && is_managed_assets_folder(&path)? {
+                continue;
+            }
             result.push(LibraryEntry {
                 path: path
                     .strip_prefix(root)
@@ -1973,6 +1981,31 @@ fn entry_tree(root: &Path, current: &Path) -> Result<Vec<LibraryEntry>, String> 
             .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
     });
     Ok(result)
+}
+
+fn is_managed_assets_folder(path: &Path) -> Result<bool, String> {
+    let entries = fs::read_dir(path)
+        .map_err(|error| format!("Could not read library files: {error}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("Could not read a library entry: {error}"))?;
+    let mut has_managed_diagrams = false;
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let entry_path = entry.path();
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("Could not inspect {name}: {error}"))?;
+        if name == "diagrams"
+            && file_type.is_dir()
+            && !file_type.is_symlink()
+            && entry_path == path.join("diagrams")
+        {
+            has_managed_diagrams = true;
+            continue;
+        }
+        return Ok(false);
+    }
+    Ok(has_managed_diagrams)
 }
 
 fn collect_recent_notes(
@@ -3603,6 +3636,9 @@ pub fn run() {
             create_note,
             read_note,
             write_note,
+            drawing::load_note_drawing,
+            drawing::save_note_drawing,
+            drawing::get_note_drawing_preview,
             rename_note,
             rename_folder,
             delete_note,
@@ -3960,6 +3996,27 @@ mod tests {
         );
         assert!(read_note_from_library(&path, &task.path).is_err());
 
+        fs::remove_dir_all(path).expect("remove test directory");
+    }
+
+    #[test]
+    fn hides_only_managed_root_diagrams_from_library_tree() {
+        let path = temporary_library_path();
+        fs::create_dir_all(path.join("assets/diagrams")).expect("create managed diagrams");
+        fs::write(path.join("assets/diagrams/example.svg"), "<svg />").expect("write preview");
+
+        let tree = entry_tree(&path, &path).expect("read tree");
+        assert!(tree.iter().all(|entry| entry.path != "assets"));
+
+        fs::create_dir_all(path.join("assets/user-folder")).expect("create user asset folder");
+        fs::write(path.join("assets/user-folder/Note.md"), "# User note").expect("write user asset");
+        let tree = entry_tree(&path, &path).expect("read tree with user asset");
+        let assets = tree
+            .iter()
+            .find(|entry| entry.path == "assets")
+            .expect("preserve root assets with user content");
+        assert!(assets.children.iter().all(|entry| entry.path != "assets/diagrams"));
+        assert!(assets.children.iter().any(|entry| entry.path == "assets/user-folder"));
         fs::remove_dir_all(path).expect("remove test directory");
     }
 

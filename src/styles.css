@@ -25,7 +25,10 @@ button { font: inherit; }
 .workspace { flex: 1; min-height: 0; display: flex; overflow: hidden; }
 .task-workspace { min-width: 0; flex: 1; overflow: auto; background: white; }
 .task-workspace > [role="alert"] { margin: 12px 18px; color: #963b30; }
-.document-column { display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; overflow: hidden; }
+.document-column { position: relative; display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; overflow: hidden; }
+.drawing-stage { position: absolute; inset: 0; z-index: 35; display: flex; min-width: 0; min-height: 0; background: #fff; }
+.drawing-stage > * { flex: 1; min-width: 0; min-height: 0; }
+.drawing-loading { display: grid; place-items: center; color: #758078; font-size: 13px; }
 .library { width: 248px; flex: 0 0 248px; border-right: 1px solid #e2e6e3; background: #fbfcfb; padding: 17px 10px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; }
 .library-heading, .panel-heading { display: flex; align-items: center; justify-content: space-between; font-weight: 650; font-size: 14px; padding: 0 3px; }
 .library-create, .tree-add-wrap { position: relative; display: inline-flex; align-items: center; }
@@ -115,6 +118,7 @@ button { font: inherit; }
 .milkdown-editor .milkdown h2 { font-size: 1.32rem; line-height: 1.3; letter-spacing: -.012em; margin-top: 40px; font-weight: 680; }
 .milkdown-editor .milkdown code, .milkdown-editor .milkdown pre, .milkdown-editor .milkdown pre * { font-family: "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
 .milkdown-editor .milkdown table { font-size: 14px; }
+.milkdown-editor img[data-selarite-drawing-id] { max-width: 100%; height: auto; cursor: pointer; }
 .milkdown-editor .milkdown pre { margin: 20px 0; border-radius: 9px; }
 .milkdown-editor .milkdown .selarite-callout { --callout-edge: #7da38b; --callout-bg: #f2f7f3; --callout-label: #3d7253; margin: 20px 0; border-left: 3px solid var(--callout-edge); border-radius: 0 8px 8px 0; padding: 12px 15px; background: var(--callout-bg); color: #314036; }
 .milkdown-editor .milkdown .selarite-callout::before { display: block; margin-bottom: 7px; color: var(--callout-label); content: '📝 Note'; font-size: 11px; font-weight: 750; letter-spacing: .06em; line-height: 1.2; text-transform: uppercase; user-select: none; }

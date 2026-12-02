@@ -14,6 +14,7 @@ The project is in early development. The application version in the project conf
 - Search the whole library from one compact command: note, task, and phase titles use case-insensitive text; `tag:` searches note or task-item tags as you type (with an optional `#`), and `pid:` searches current or historic task codes including legacy padding.
 - View Git changes and recent commit history in the Git panel.
 - Create and edit memory flashcards for a note, then review due cards for one note or an entire folder tree using Again, Hard, Good, and Easy ratings.
+- Draw on canvas from a note and save the editable Excalidraw scene together with an SVG preview.
 - Connect an external MCP client to search notes, manage flashcards, and update the task dashboard.
 
 ## Current limitations
@@ -35,6 +36,8 @@ Install dependencies and start the desktop application:
 npm install
 npm run tauri dev
 ```
+
+The development and build hooks copy Excalidraw's bundled fonts into the generated `public/excalidraw/fonts` directory; the generated directory is ignored by Git.
 
 Start the browser-only interface preview:
 

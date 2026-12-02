@@ -57,6 +57,8 @@ export type NoteSummary = { id: string; path: string; title: string; tags: strin
 
 export type NoteDocument = { path: string; content: string; metadata: NoteMetadata };
 
+export type NoteDrawing = { scene: string; svg: string };
+
 export type GitOverview = {
   changes: { path: string; status: string }[];
   commits: { id: string; summary: string; authoredAt: string }[];
@@ -158,6 +160,16 @@ export async function readNote(path: string, notePath: string): Promise<NoteDocu
 
 export async function writeNote(path: string, notePath: string, content: string, metadata: NoteMetadata): Promise<NoteDocument> {
   return invoke<NoteDocument>('write_note', { path, notePath, content, metadata });
+}
+
+export async function loadNoteDrawing(path: string, notePath: string, drawingId: string): Promise<NoteDrawing> {
+  return invoke<NoteDrawing>('load_note_drawing', { path, notePath, drawingId });
+}
+export async function saveNoteDrawing(path: string, notePath: string, drawingId: string, scene: string, svg: string): Promise<{ src: string }> {
+  return invoke<{ src: string }>('save_note_drawing', { path, notePath, drawingId, scene, svg });
+}
+export async function getNoteDrawingPreview(path: string, notePath: string, drawingId: string): Promise<string> {
+  return invoke<string>('get_note_drawing_preview', { path, notePath, drawingId });
 }
 
 export async function getGitOverview(path: string, notePath?: string): Promise<GitOverview> {
