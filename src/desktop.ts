@@ -139,6 +139,10 @@ export function addTaskPhase(path: string, name: string) {
   return invoke<void>('add_task_phase', { path, name });
 }
 
+export function deleteTaskPhase(path: string, name: string) {
+  return invoke<void>('delete_task_phase', { path, name });
+}
+
 export async function getLibraryTemplates(path: string): Promise<string[]> {
   return invoke<string[]>('library_templates', { path });
 }

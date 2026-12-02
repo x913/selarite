@@ -110,6 +110,10 @@ fn phases(dir: &Path) -> Result<Vec<String>, String> {
         .map_err(|error| format!("Could not read task phases: {error}"))
 }
 
+fn visible_phases(phases: &[String]) -> Vec<String> {
+    phases.iter().filter(|phase| !phase.is_empty()).cloned().collect()
+}
+
 fn read_markdown(content: &str) -> Result<(Header, &str), String> {
     // Keep the body byte-for-byte, including blank lines and Windows line endings.
     let (opening, rest) = content
@@ -146,7 +150,7 @@ fn parse_id(id: &str) -> Option<(u32, u32)> {
 }
 
 fn read_board(dir: &Path) -> Result<TaskBoard, String> {
-    let phases = phases(dir)?;
+    let phases = visible_phases(&phases(dir)?);
     let mut tasks = Vec::new();
     for entry in fs::read_dir(dir).map_err(io_error)? {
         let path = entry.map_err(io_error)?.path();
@@ -189,7 +193,7 @@ pub(super) fn board(root: &Path) -> Result<TaskBoard, String> {
 pub(super) fn add_phase(root: &Path, name: &str) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("Enter a phase name.".into());
+        return Err("Enter a section name.".into());
     }
     let marker = library_marker(root)?;
     marker.lock().map_err(io_error)?;
@@ -197,9 +201,10 @@ pub(super) fn add_phase(root: &Path, name: &str) -> Result<(), String> {
     let mut phases = phases(&dir)?;
     if phases
         .iter()
+        .filter(|phase| !phase.is_empty())
         .any(|phase| phase.to_lowercase() == name.to_lowercase())
     {
-        return Err("This phase already exists.".into());
+        return Err("This section already exists.".into());
     }
     phases.push(name.to_owned());
     write_atomic(
@@ -208,12 +213,36 @@ pub(super) fn add_phase(root: &Path, name: &str) -> Result<(), String> {
     )
 }
 
+pub(super) fn delete_phase(root: &Path, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a section name.".into());
+    }
+    let marker = library_marker(root)?;
+    marker.lock().map_err(io_error)?;
+    let dir = directory(root, false)?.ok_or("This library has no task sections.")?;
+    let mut phase_names = phases(&dir)?;
+    let index = phase_names
+        .iter()
+        .position(|phase| phase == name)
+        .ok_or("This section no longer exists.")?;
+    let board = read_board(&dir)?;
+    if board.tasks.iter().any(|task| task.draft.phase == name) {
+        return Err("A section can be deleted only after its tasks are moved or removed.".into());
+    }
+    phase_names[index].clear();
+    write_atomic(
+        &dir.join("phases.json"),
+        &serde_json::to_string_pretty(&phase_names).map_err(|e| e.to_string())?,
+    )
+}
+
 fn validate_fields(draft: &TaskDraft, phases: &[String]) -> Result<(), String> {
     if draft.title.trim().is_empty() {
         return Err("Enter a task title.".into());
     }
     if !phases.contains(&draft.phase) {
-        return Err("Choose an existing phase.".into());
+        return Err("Choose an existing section.".into());
     }
     if !matches!(
         draft.status.as_str(),
@@ -251,10 +280,11 @@ pub(super) fn save(
 ) -> Result<Task, String> {
     let marker = library_marker(root)?;
     marker.lock().map_err(io_error)?;
-    let dir = directory(root, false)?.ok_or("Create a phase first.")?;
+    let dir = directory(root, false)?.ok_or("Create a section first.")?;
+    let stored_phases = phases(&dir)?;
     let board = read_board(&dir)?;
     draft.title = draft.title.trim().to_owned();
-    validate_fields(&draft, &board.phases)?;
+    validate_fields(&draft, &visible_phases(&stored_phases))?;
     let mut seen = HashSet::new();
     draft.tags = draft
         .tags
@@ -280,22 +310,21 @@ pub(super) fn save(
         if expected_revision.is_some() {
             return Err("A new task has no revision.".into());
         }
-        let phase = board
-            .phases
+        let phase_number = stored_phases
             .iter()
             .position(|p| p == &draft.phase)
-            .ok_or("Unknown phase.")?;
+            .ok_or("Unknown section.")? as u32;
         let highest = board
             .tasks
             .iter()
             .filter_map(|task| parse_id(&task.id))
-            .filter(|(p, _)| *p as usize == phase)
+            .filter(|(p, _)| *p == phase_number)
             .map(|(_, n)| n)
             .max()
             .unwrap_or(0);
         let next = highest.checked_add(1).ok_or("Task ID limit reached.")?;
         (
-            format!("P{phase}-{next:02}"),
+            format!("P{phase_number}-{next:02}"),
             BTreeMap::new(),
             String::new(),
         )
@@ -344,6 +373,11 @@ pub(super) fn save_task(
 #[tauri::command]
 pub(super) fn add_task_phase(path: String, name: String) -> Result<(), String> {
     add_phase(task_root(&path)?, &name)
+}
+
+#[tauri::command]
+pub(super) fn delete_task_phase(path: String, name: String) -> Result<(), String> {
+    delete_phase(task_root(&path)?, &name)
 }
 
 #[cfg(test)]
@@ -437,6 +471,27 @@ mod tests {
             let b = scope.spawn(move || save_title("Right"));
             assert_ne!(a.join().unwrap().is_ok(), b.join().unwrap().is_ok());
         });
+    }
+
+    #[test]
+    fn empty_sections_can_be_deleted_but_non_empty_sections_cannot() {
+        let lib = Library::new();
+        add_phase(&lib.0, "Начало").unwrap();
+        add_phase(&lib.0, "Середина").unwrap();
+        add_phase(&lib.0, "Конец").unwrap();
+        let mut middle = draft("Работа");
+        middle.phase = "Середина".into();
+        let task = save(&lib.0, middle, None, None).unwrap();
+        assert_eq!(task.id, "P1-01");
+        assert!(delete_phase(&lib.0, "Середина").is_err());
+        delete_phase(&lib.0, "Начало").unwrap();
+        assert_eq!(board(&lib.0).unwrap().phases, vec!["Середина", "Конец"]);
+        add_phase(&lib.0, "Новый раздел").unwrap();
+        let mut next = draft("Следующая работа");
+        next.phase = "Новый раздел".into();
+        let created = save(&lib.0, next, None, None).unwrap();
+        assert_eq!(created.id, "P3-01");
+        assert!(lib.0.join(SELARITE_DIRECTORY).join("tasks/P1-01.md").is_file());
     }
 
     #[cfg(unix)]

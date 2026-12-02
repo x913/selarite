@@ -2728,14 +2728,14 @@ pub mod mcp {
 
     #[derive(Debug, Deserialize, schemars::JsonSchema)]
     pub struct AddTaskPhaseParams {
-        /// Name of the new task phase as it should appear on the dashboard.
+        /// Name of the new task section as it should appear on the dashboard.
         pub name: String,
     }
 
     #[derive(Debug, Deserialize, schemars::JsonSchema)]
     pub struct CreateTaskParams {
         pub title: String,
-        /// An existing phase name returned by list_tasks.
+        /// An existing section name returned by list_tasks.
         pub phase: String,
         /// One of discussion, planned, active, or done. Defaults to planned.
         pub status: Option<String>,
@@ -2806,13 +2806,13 @@ pub mod mcp {
     #[tool_router(server_handler)]
     impl SelariteMcp {
         #[tool(
-            description = "Read the selected library's task dashboard, including phases in display order, task IDs, titles, statuses, tags, prerequisite IDs, and revisions."
+            description = "Read the selected library's task dashboard, including sections in display order, task IDs, titles, statuses, tags, prerequisite IDs, and revisions."
         )]
         fn list_tasks(&self) -> String {
             Self::tool_result(tasks::board(&self.library_root))
         }
 
-        #[tool(description = "Add a named phase to the selected library's task dashboard.")]
+        #[tool(description = "Add a named section to the selected library's task dashboard.")]
         fn add_task_phase(&self, Parameters(params): Parameters<AddTaskPhaseParams>) -> String {
             Self::tool_result(
                 tasks::add_phase(&self.library_root, &params.name)
@@ -2821,7 +2821,7 @@ pub mod mcp {
         }
 
         #[tool(
-            description = "Create a Markdown task in an existing phase of the selected library. Returns the stored task and its revision."
+            description = "Create a Markdown task in an existing section of the selected library. Returns the stored task and its revision."
         )]
         fn create_task(&self, Parameters(params): Parameters<CreateTaskParams>) -> String {
             let draft = tasks::TaskDraft {
@@ -3134,6 +3134,7 @@ pub fn run() {
             mcp_connection_config,
             tasks::task_board,
             tasks::add_task_phase,
+            tasks::delete_task_phase,
             tasks::save_task,
             list_flashcards,
             create_flashcard,

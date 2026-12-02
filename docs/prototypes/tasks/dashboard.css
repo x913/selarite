@@ -11,6 +11,11 @@ aside { width: 205px; flex: none; border-right: 1px solid #dfe6e2; background: #
 .folder, .nav { display: flex; gap: 9px; align-items: center; }
 .folder { padding: 0 7px 14px; font-weight: 650; }
 .nav { padding: 8px 10px 8px 29px; color: #5d6962; border-radius: 5px; font-size: 13px; }
+.nav { border: 0; background: transparent; width: 100%; text-align: left; cursor: pointer; }
+.nav svg.collapsed { transform: rotate(-90deg); }
+.nav-children { display: flex; flex-direction: column; gap: 2px; padding: 0 0 5px 29px; }
+.nav-children button { border: 0; background: transparent; color: #6b776f; padding: 5px 8px; text-align: left; border-radius: 4px; cursor: pointer; font: inherit; font-size: 12px; }
+.nav-children button:hover, .nav-children button.selected { background: #e3f0e8; color: #285b40; }
 .active-nav { background: #e1eee5; color: #285b40; font-weight: 600; }
 @media (max-width: 1000px) { aside { width: 164px; } }
 @media (max-width: 760px) { aside { display: none; } }

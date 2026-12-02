@@ -4,13 +4,14 @@ import { Theme } from '@astryxdesign/core/theme';
 import { neutralTheme } from '@astryxdesign/theme-neutral/built';
 import { ChevronDown, FileText, FolderOpen, ListChecks } from 'lucide-react';
 import { TaskDashboard, type Task } from '../../../src/TaskDashboard';
+import '../../../src/popover-select.css';
 import icon from '../../../src-tauri/icons/icon.png';
 import '@astryxdesign/core/reset.css';
 import '@astryxdesign/core/astryx.css';
 import '@astryxdesign/theme-neutral/theme.css';
 import './dashboard.css';
 
-const phases = ['Этап 0 · Базовые механики', 'Этап 1 · Жизнь города'];
+const phases = ['Секция 0 · Базовые механики', 'Секция 1 · Жизнь города'];
 const initial: Task[] = [
   { revision: '1', id: 'P0-01', title: 'Реализовать диалоги NPC', phase: phases[0], status: 'done', tags: ['диалоги', 'npc'], dependencies: [] },
   { revision: '1', id: 'P0-02', title: 'Реализовать работу NPC', phase: phases[0], status: 'active', tags: ['npc', 'npcwork'], dependencies: [] },
@@ -21,14 +22,19 @@ const initial: Task[] = [
 function Preview() {
   const [tasks, setTasks] = useState(initial);
   const [allPhases, setPhases] = useState(phases);
+  const [tasksOpen, setTasksOpen] = useState(true);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [selectedSection, setSelectedSection] = useState<string | null>(null);
   return <div className="app">
     <header className="top"><img src={icon} alt="" /><strong>Selarite</strong><span>/</span>Rockcastle</header>
     <div className="workspace">
       <aside><div className="folder"><ChevronDown size={14} /><FolderOpen size={17} /> Rockcastle</div>
-        <div className="nav active-nav"><ListChecks size={16} />Задачи</div>
-        <div className="nav"><FileText size={15} />План развития</div>
+        <button className="nav active-nav" onClick={() => setTasksOpen(value => !value)}><ChevronDown size={14} className={tasksOpen ? '' : 'collapsed'} /><ListChecks size={16} />Задачи</button>
+        {tasksOpen && <div className="nav-children"><button className={selectedSection === null ? 'selected' : ''} onClick={() => setSelectedSection(null)}>Все секции</button>{allPhases.map(phase => <button className={selectedSection === phase ? 'selected' : ''} key={phase} onClick={() => setSelectedSection(phase)}>{phase}</button>)}</div>}
+        <button className="nav" onClick={() => setNotesOpen(value => !value)}><ChevronDown size={14} className={notesOpen ? '' : 'collapsed'} /><FileText size={15} />Заметки</button>
+        {notesOpen && <div className="nav-children"><button>Все заметки</button><button>AI Research</button><button>Dev</button></div>}
       </aside>
-      <TaskDashboard locale="ru" phases={allPhases} tasks={tasks} onAddPhase={async name => setPhases(current => [...current, name])}
+      <TaskDashboard locale="ru" phases={allPhases} tasks={tasks} selectedSection={selectedSection} onAddPhase={async name => setPhases(current => [...current, name])} onDeletePhase={async name => setPhases(current => current.filter(phase => phase !== name))}
         onSave={async (draft, original) => setTasks(current => {
           if (original) return current.map(task => task.id === original.id ? { ...task, ...draft } : task);
           const prefix = 'P' + allPhases.indexOf(draft.phase) + '-';

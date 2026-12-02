@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { TaskDashboard, type Task, type TaskDraft } from './TaskDashboard';
-import { addTaskPhase, getTaskBoard, saveTask, type TaskBoard } from './desktop';
+import { addTaskPhase, deleteTaskPhase, getTaskBoard, saveTask, type TaskBoard } from './desktop';
 
 const taskLocale = navigator.language.toLowerCase().startsWith('ru') ? 'ru' : 'en';
 export const tasksLabel = taskLocale === 'ru' ? 'Задачи' : 'Tasks';
 
-export default function TaskWorkspace({ path, tags }: { path: string; tags: string[] }) {
+export default function TaskWorkspace({ path, selectedSection, onSectionsChange }: { path: string; selectedSection?: string | null; onSectionsChange?: (sections: string[]) => void }) {
   const [board, setBoard] = useState<TaskBoard | null>(null);
   const [error, setError] = useState('');
   const request = useRef(0);
@@ -42,6 +42,8 @@ export default function TaskWorkspace({ path, tags }: { path: string; tags: stri
     };
   }, [refresh]);
 
+  useEffect(() => { if (board) onSectionsChange?.(board.phases); }, [board, onSectionsChange]);
+
   const onSave = async (draft: TaskDraft, original: Task | null) => {
     await saveTask(path, draft, original);
     await refresh();
@@ -50,10 +52,14 @@ export default function TaskWorkspace({ path, tags }: { path: string; tags: stri
     await addTaskPhase(path, name);
     await refresh();
   };
+  const onDeletePhase = async (name: string) => {
+    await deleteTaskPhase(path, name);
+    await refresh();
+  };
 
   return <section className="task-workspace" aria-label={tasksLabel}>
     {error && <p role="alert">{error}</p>}
-    {board && <TaskDashboard tasks={board.tasks} phases={board.phases} tags={tags} locale={taskLocale}
-      onSave={onSave} onAddPhase={onAddPhase} />}
+    {board && <TaskDashboard tasks={board.tasks} phases={board.phases} locale={taskLocale}
+      selectedSection={selectedSection} onSave={onSave} onAddPhase={onAddPhase} onDeletePhase={onDeletePhase} />}
   </section>;
 }
