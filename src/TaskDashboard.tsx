@@ -7,7 +7,7 @@ import {
   useState,
 } from "react";
 import { Button } from "@astryxdesign/core/Button";
-import { proportional, Table } from "@astryxdesign/core/Table";
+import { pixel, proportional, Table } from "@astryxdesign/core/Table";
 import {
   Check,
   ChevronDown,
@@ -28,7 +28,7 @@ export const priorityOrder = ["low", "normal", "high"] as const;
 export type TaskPriority = typeof priorityOrder[number];
 export type TaskItem = {
   id: string;
-  /** Stable public display code (for example P1-00001); id remains the storage key. */
+  /** Stable public display code (for example P1-001); id remains the storage key. */
   code: string;
   title: string;
   status: TaskStatus;
@@ -169,7 +169,22 @@ const priorityOptions = (labels: Labels) =>
     value,
     label: labels.priorities[value],
   }));
-const displayCode = (item: Pick<TaskItem, "id" | "code">) => item.code || item.id;
+export const publicTaskCode = (code: string) => {
+  const match = code.trim().match(/^(P\d+)-(\d+)$/i);
+  if (!match) return code;
+  const serial = match[2].replace(/^0+/, "");
+  if (!serial) return code;
+  return `${match[1].toUpperCase()}-${serial.padStart(3, "0")}`;
+};
+const publicTaskCodeAliases = (code: string) => {
+  const canonical = publicTaskCode(code);
+  const match = canonical.match(/^(P\d+)-(\d+)$/);
+  if (!match) return [code];
+  const serial = match[2];
+  return [...new Set([canonical, code, `${match[1]}-${serial.padStart(5, "0")}`])];
+};
+const displayCode = (item: Pick<TaskItem, "id" | "code">) =>
+  item.code ? publicTaskCode(item.code) : item.id;
 const sectionDisplayCode = (section: TaskSection) => {
   if (section.code) return section.code;
   const itemCode = section.items.find((item) => item.code)?.code;
@@ -435,7 +450,7 @@ function Editor({
   const phase = draft.phase || newSection.trim();
   const choices = tasks.filter((task) =>
     task.id !== original?.id &&
-    fold(`${displayCode(task)} ${task.title}`).includes(fold(query))
+    fold(`${publicTaskCodeAliases(task.code).join(" ")} ${task.title}`).includes(fold(query))
   );
   const blocked = blockedDependencies(tasks, original);
   const valid = Boolean(draft.title.trim() && phase);
@@ -744,7 +759,7 @@ export function TaskDocumentDashboard(
       code: item.code || (() => {
         const prefix = sectionDisplayCode(section);
         const number = item.id.match(/(\d+)$/)?.[1];
-        return prefix && number ? `${prefix}-${number.padStart(5, "0")}` : item.id;
+        return prefix && number ? publicTaskCode(`${prefix}-${number}`) : item.id;
       })(),
       phase: section.title,
       revision: "",
@@ -756,6 +771,208 @@ export function TaskDocumentDashboard(
     ...new Map(flat.flatMap((item) => item.tags).map((tag) => [fold(tag), tag]))
       .values(),
   ];
+  const itemById = new Map(flat.map((item) => [item.id, item]));
+  const ownerByItemId = new Map(
+    sections.flatMap((section) =>
+      section.items.map((item) => [item.id, { section, item }] as const)
+    ),
+  );
+  const codeWidth = Math.min(
+    132,
+    Math.max(
+      68,
+      flat.reduce(
+        (max, item) => Math.max(max, displayCode(item).length * 7 + 18),
+        0,
+      ),
+    ),
+  );
+  const tagsWidth = Math.min(
+    180,
+    Math.max(
+      labels.tags.length * 7 + 24,
+      flat.reduce(
+        (max, item) => item.tags.reduce(
+          (tagMax, tag) => Math.max(tagMax, tag.length * 6 + 28),
+          max,
+        ),
+        0,
+      ),
+    ),
+  );
+  const dependenciesWidth = Math.min(
+    180,
+    Math.max(
+      labels.dependencies.length * 7 + 24,
+      flat.reduce(
+        (max, item) => item.dependencies.reduce((dependencyMax, id) => {
+          const dependency = itemById.get(id);
+          return Math.max(
+            dependencyMax,
+            (dependency ? displayCode(dependency) : id).length * 7 + 24,
+          );
+        }, max),
+        0,
+      ),
+    ),
+  );
+  const taskColumns = [
+    {
+      key: "code",
+      header: "ID",
+      width: pixel(codeWidth),
+      renderCell: (item: TaskItem) => (
+        <code className="task-item-code">{displayCode(item)}</code>
+      ),
+    },
+    {
+      key: "title",
+      header: labels.item,
+      width: proportional(4, { minWidth: 170 }),
+      renderCell: (item: TaskItem) => (
+        <button
+          className="task-item-main"
+          type="button"
+          data-task-id={item.id}
+          title={item.title}
+          onClick={() => {
+            const owner = ownerByItemId.get(item.id);
+            if (owner) openEditor(owner.section, owner.item);
+          }}
+        >
+          <strong>{item.title}</strong>
+        </button>
+      ),
+    },
+    {
+      key: "status",
+      header: labels.status,
+      width: pixel(124),
+      renderCell: (item: TaskItem) => (
+        <span className={`task-status ${item.status}`}>
+          <PopoverSelect
+            className="task-inline-select"
+            ariaLabel={`${labels.status} ${displayCode(item)}`}
+            value={item.status}
+            options={statusOptions(labels)}
+            trigger={
+              <>
+                <i aria-hidden="true" />
+                <span>{labels.statuses[item.status]}</span>
+              </>
+            }
+            onChange={(value) => {
+              setInlineError("");
+              const owner = ownerByItemId.get(item.id);
+              if (!owner) return;
+              void onSaveItem(
+                owner.section.id,
+                { ...item, status: value as TaskStatus },
+                item,
+                revision,
+              ).catch((reason) => setInlineError(String(reason)));
+            }}
+          />
+        </span>
+      ),
+    },
+    {
+      key: "priority",
+      header: labels.priority,
+      width: pixel(84),
+      renderCell: (item: TaskItem) => (
+        <PopoverSelect
+          className="task-inline-select task-priority"
+          ariaLabel={`${labels.priority} ${displayCode(item)}`}
+          value={item.priority}
+          options={priorityOptions(labels)}
+          onChange={(value) => {
+            setInlineError("");
+            const owner = ownerByItemId.get(item.id);
+            if (!owner) return;
+            void onSaveItem(
+              owner.section.id,
+              { ...item, priority: value as TaskPriority },
+              item,
+              revision,
+            ).catch((reason) => setInlineError(String(reason)));
+          }}
+        />
+      ),
+    },
+    {
+      key: "tags",
+      header: labels.tags,
+      width: pixel(tagsWidth),
+      renderCell: (item: TaskItem) => (
+        <div className="task-item-tags">
+          {item.tags.map((tag) => <span key={tag}>#{tag}</span>)}
+        </div>
+      ),
+    },
+    {
+      key: "dependencies",
+      header: labels.dependencies,
+      width: pixel(dependenciesWidth),
+      renderCell: (item: TaskItem) => (
+        <div className="task-item-dependencies">
+          {item.prerequisites.map((id) => {
+            const target = itemById.get(id);
+            if (!target) return <code key={id}>{id}</code>;
+            const owner = ownerByItemId.get(id);
+            return (
+              <button
+                className="task-link"
+                type="button"
+                key={id}
+                title={target.title}
+                onClick={() => {
+                  if (owner) openEditor(owner.section, owner.item);
+                }}
+              >
+                {displayCode(target)}
+              </button>
+            );
+          })}
+        </div>
+      ),
+    },
+    {
+      key: "actions",
+      header: "",
+      width: pixel(onDeleteItem ? 68 : 38),
+      renderCell: (item: TaskItem) => (
+        <span className="task-section-actions task-item-actions">
+          <Button
+            label={labels.copyTask}
+            tooltip={labels.copyTask}
+            variant="ghost"
+            size="sm"
+            isIconOnly
+            icon={<Copy size={15} />}
+            onClick={() => {
+              const owner = ownerByItemId.get(item.id);
+              if (owner) openEditor(owner.section, owner.item, true);
+            }}
+          />
+          {onDeleteItem && (
+            <Button
+              label={labels.deleteTask}
+              tooltip={labels.deleteTask}
+              variant="ghost"
+              size="sm"
+              isIconOnly
+              icon={<Trash2 size={15} />}
+              onClick={() => {
+                const owner = ownerByItemId.get(item.id);
+                if (owner) setDeleteItem({ section: owner.section, item: owner.item, revision });
+              }}
+            />
+          )}
+        </span>
+      ),
+    },
+  ];
   const visible = (item: Task) =>
     (filter === "unfinished"
       ? item.status !== "done"
@@ -763,6 +980,7 @@ export function TaskDocumentDashboard(
     terms.every((term) =>
       fold(
         [
+          ...publicTaskCodeAliases(item.code),
           displayCode(item),
           item.id,
           item.title,
@@ -772,7 +990,9 @@ export function TaskDocumentDashboard(
           ...item.dependencies,
           ...item.dependencies.map((id) => {
             const prerequisite = flat.find((candidate) => candidate.id === id);
-            return prerequisite ? displayCode(prerequisite) : id;
+            return prerequisite
+              ? publicTaskCodeAliases(prerequisite.code).join(" ")
+              : id;
           }),
         ].join(" "),
       ).includes(term)
@@ -963,154 +1183,11 @@ export function TaskDocumentDashboard(
                     <Table<TaskItem>
                       data={items}
                       idKey="id"
-                      density="balanced"
+                      density="compact"
                       dividers="rows"
                       hasHover
-                      columns={[
-                        {
-                          key: "title",
-                          header: labels.item,
-                          width: proportional(3, { minWidth: 120 }),
-                          renderCell: (item) => (
-                            <button
-                              className="task-item-main"
-                              type="button"
-                              data-task-id={item.id}
-                              onClick={() => openEditor(section, item)}
-                            >
-                              <code>{displayCode(item)}</code>
-                              <strong>{item.title}</strong>
-                            </button>
-                          ),
-                        },
-                        {
-                          key: "status",
-                          header: labels.status,
-                          width: proportional(1.2, { minWidth: 128 }),
-                          renderCell: (item) => (
-                            <label className={`task-status ${item.status}`}>
-                              <i />
-                              <PopoverSelect
-                                ariaLabel={`${labels.status} ${displayCode(item)}`}
-                                value={item.status}
-                                options={statusOptions(labels)}
-                                onChange={(value) => {
-                                  setInlineError("");
-                                  void onSaveItem(
-                                    section.id,
-                                    { ...item, status: value as TaskStatus },
-                                    item,
-                                    revision,
-                                  ).catch((reason) =>
-                                    setInlineError(String(reason))
-                                  );
-                                }}
-                              />
-                            </label>
-                          ),
-                        },
-                        {
-                          key: "priority",
-                          header: labels.priority,
-                          width: proportional(1, { minWidth: 100 }),
-                          renderCell: (item) => (
-                            <PopoverSelect
-                              ariaLabel={`${labels.priority} ${displayCode(item)}`}
-                              value={item.priority}
-                              options={priorityOptions(labels)}
-                              onChange={(value) => {
-                                setInlineError("");
-                                void onSaveItem(
-                                  section.id,
-                                  { ...item, priority: value as TaskPriority },
-                                  item,
-                                  revision,
-                                ).catch((reason) => setInlineError(String(reason)));
-                              }}
-                            />
-                          ),
-                        },
-                        {
-                          key: "tags",
-                          header: labels.tags,
-                          width: proportional(1.5, { minWidth: 112 }),
-                          renderCell: (item) => (
-                            <div className="task-item-tags">
-                              {item.tags.map((tag) => (
-                                <span key={tag}>#{tag}</span>
-                              ))}
-                            </div>
-                          ),
-                        },
-                        {
-                          key: "dependencies",
-                          header: labels.dependencies,
-                          width: proportional(1.2, { minWidth: 100 }),
-                          renderCell: (item) => (
-                            <div className="task-item-dependencies">
-                              {item.prerequisites.map((id) => {
-                                const target = flat.find((other) =>
-                                  other.id === id
-                                );
-                                if (!target) return <code key={id}>{id}</code>;
-                                const owner = sections.find((value) =>
-                                  value.items.some((candidate) =>
-                                    candidate.id === id
-                                  )
-                                );
-                                return (
-                                  <button
-                                    className="task-link"
-                                    type="button"
-                                    key={id}
-                                    title={target.title}
-                                    onClick={() => {
-                                      const item = owner?.items.find(
-                                        (candidate) => candidate.id === id,
-                                      );
-                                      if (owner && item) {
-                                        openEditor(owner, item);
-                                      }
-                                    }}
-                                  >
-                                    {displayCode(target)}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          ),
-                        },
-                        {
-                          key: "actions",
-                          header: "",
-                          width: proportional(.7, { minWidth: 44 }),
-                          renderCell: (item) => (
-                            <span className="task-section-actions task-item-actions">
-                              <Button
-                                label={labels.copyTask}
-                                tooltip={labels.copyTask}
-                                variant="ghost"
-                                size="sm"
-                                isIconOnly
-                                icon={<Copy size={15} />}
-                                onClick={() => openEditor(section, item, true)}
-                              />
-                              {onDeleteItem && (
-                                <Button
-                                  label={labels.deleteTask}
-                                  tooltip={labels.deleteTask}
-                                  variant="ghost"
-                                  size="sm"
-                                  isIconOnly
-                                  icon={<Trash2 size={15} />}
-                                  onClick={() =>
-                                    setDeleteItem({ section, item, revision })}
-                                />
-                              )}
-                            </span>
-                          ),
-                        },
-                      ]}
+                      textOverflow="wrap"
+                      columns={taskColumns}
                     />
                   )}
                   {!items.length && (

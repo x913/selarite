@@ -2830,7 +2830,7 @@ pub mod mcp {
         pub status: Option<String>,
         #[serde(default)]
         pub tags: Vec<String>,
-        /// Item codes (for example P1-00001) or opaque item IDs returned by read_task.
+        /// Item codes (for example P1-001; legacy P1-00001 is also accepted) or opaque item IDs returned by read_task.
         #[serde(default)]
         pub prerequisites: Vec<String>,
         /// One of low, normal, or high. Defaults to normal.
@@ -2954,7 +2954,7 @@ pub mod mcp {
         }
 
         #[tool(
-            description = "Create an item in one task document section. section_id accepts its opaque ID or P1-style section code; prerequisites accept opaque IDs or user-facing item codes. Returns the assigned stable ID and code, all document sections, and the new revision."
+            description = "Create an item in one task document section. section_id accepts its opaque ID or P1-style section code; prerequisites accept opaque IDs or canonical or legacy user-facing item codes. Returns the assigned stable ID and code, all document sections, and the new revision."
         )]
         fn create_task_item(&self, Parameters(params): Parameters<CreateTaskItemParams>) -> String {
             Self::tool_result((|| {
@@ -2981,7 +2981,7 @@ pub mod mcp {
         }
 
         #[tool(
-            description = "Partially update one task item. section_id and item_id accept opaque IDs or user-facing codes. Omitted title, tags, prerequisites, and priority are preserved; a status-only patch cannot erase them. Returns the complete document and new revision."
+            description = "Partially update one task item. section_id and item_id accept opaque IDs or canonical or legacy user-facing codes. Omitted title, tags, prerequisites, and priority are preserved; a status-only patch cannot erase them. Returns the complete document and new revision."
         )]
         fn update_task_item(&self, Parameters(params): Parameters<UpdateTaskItemParams>) -> String {
             Self::tool_result((|| {
@@ -3018,7 +3018,7 @@ pub mod mcp {
         }
 
         #[tool(
-            description = "Delete one item from one task document section, accepting opaque IDs or user-facing codes and removing its prerequisite links inside that document. expected_revision is required."
+            description = "Delete one item from one task document section, accepting opaque IDs or canonical or legacy user-facing codes and removing its prerequisite links inside that document. expected_revision is required."
         )]
         fn delete_task_item(&self, Parameters(params): Parameters<DeleteTaskItemParams>) -> String {
             Self::tool_result((|| {

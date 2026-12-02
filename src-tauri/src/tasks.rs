@@ -413,6 +413,27 @@ fn section_number(section: &TaskSection, fallback: usize) -> usize {
         .unwrap_or(fallback + 1)
 }
 
+fn public_code_serial(code: &str, section_code: &str) -> Option<u64> {
+    let (prefix, serial) = code.trim().split_once('-')?;
+    if !prefix.eq_ignore_ascii_case(section_code) {
+        return None;
+    }
+    let serial = serial.parse::<u64>().ok()?;
+    (serial > 0).then_some(serial)
+}
+
+fn canonical_public_code(section_code: &str, serial: u64) -> String {
+    format!("{section_code}-{serial:03}")
+}
+
+fn public_codes_match(left: &str, right: &str) -> bool {
+    let Some((section, _)) = right.split_once('-') else {
+        return false;
+    };
+    public_code_serial(left, section) == public_code_serial(right, section)
+        && public_code_serial(left, section).is_some()
+}
+
 fn assign_missing_codes(header: &mut TaskFileHeader) {
     let mut section_numbers = HashSet::new();
     let mut next_section = 1usize;
@@ -431,17 +452,18 @@ fn assign_missing_codes(header: &mut TaskFileHeader) {
         next_section = next_section.max(number.saturating_add(1));
     }
     for section in &mut header.sections {
-        let prefix = format!("{}-", section.code);
         let mut used = HashSet::new();
         for item in &mut section.items {
-            let valid = item
-                .code
-                .strip_prefix(&prefix)
-                .and_then(|value| value.parse::<u64>().ok())
-                .filter(|serial| *serial > 0 && used.insert(*serial))
+            let valid = public_code_serial(&item.code, section.code.as_str())
+                .filter(|serial| used.insert(*serial))
                 .is_some();
             if !valid {
                 item.code.clear();
+            } else if let Some(serial) = public_code_serial(&item.code, section.code.as_str()) {
+                // Normalize legacy padded codes (for example P5-00001) in
+                // API reads and on the next mutation without changing the
+                // underlying serial or stable item ID.
+                item.code = canonical_public_code(&section.code, serial);
             }
         }
         let mut next = used
@@ -455,7 +477,7 @@ fn assign_missing_codes(header: &mut TaskFileHeader) {
                 while used.contains(&next) {
                     next = next.checked_add(1).unwrap_or(1);
                 }
-                item.code = format!("{prefix}{next:05}");
+                item.code = canonical_public_code(&section.code, next);
                 used.insert(next);
                 next = next.checked_add(1).unwrap_or(1);
             }
@@ -601,7 +623,11 @@ pub(super) fn resolve_item_reference(
         .sections
         .iter()
         .flat_map(|section| section.items.iter())
-        .find(|item| item.id == reference || item.code.eq_ignore_ascii_case(reference))
+        .find(|item| {
+            item.id == reference
+                || item.code.eq_ignore_ascii_case(reference)
+                || public_codes_match(reference, item.code.as_str())
+        })
         .map(|item| item.id.clone())
         .ok_or_else(|| format!("Unknown task item: {reference}"))
 }
@@ -1092,7 +1118,7 @@ mod tests {
         )
         .unwrap();
         let blocker = &with_item.sections[0].items[0];
-        assert_eq!(blocker.code, "P1-00001");
+        assert_eq!(blocker.code, "P1-001");
         assert_eq!(blocker.priority, "high");
         let dependent = save_item(
             &lib.0,
@@ -1123,13 +1149,18 @@ mod tests {
             Some(&dependent.revision),
         )
         .unwrap();
-        assert_eq!(moved.sections[1].items[1].code, "P2-00002");
+        assert_eq!(moved.sections[1].items[1].code, "P2-002");
         assert_eq!(moved.sections[1].items[0].prerequisites, vec![blocker.id]);
 
         let legacy = lib.0.join("Legacy.md");
         fs::write(&legacy, "+++\nkind = 'task'\ntitle = 'Legacy'\n[[sections]]\nid = 'S01'\ntitle = 'First'\n[[sections.items]]\nid = 'I01'\ntitle = 'One'\n[[sections.items]]\nid = 'I02'\ntitle = 'Two'\n+++\n# body\n").unwrap();
         let legacy_doc = get_document(&lib.0, "Legacy.md").unwrap();
-        assert_eq!(legacy_doc.sections[0].items[1].code, "P1-00002");
+        assert_eq!(legacy_doc.sections[0].items[0].code, "P1-001");
+        assert_eq!(legacy_doc.sections[0].items[1].code, "P1-002");
+        assert_eq!(
+            resolve_item_reference(&legacy_doc, "P1-00001").unwrap(),
+            "I01"
+        );
         let after_delete = delete_item(
             &lib.0,
             "Legacy.md",
@@ -1138,7 +1169,31 @@ mod tests {
             Some(&legacy_doc.revision),
         )
         .unwrap();
-        assert_eq!(after_delete.sections[0].items[0].code, "P1-00002");
+        assert_eq!(after_delete.sections[0].items[0].code, "P1-002");
+    }
+
+    #[test]
+    fn public_codes_keep_large_serials_untruncated() {
+        let mut header = TaskFileHeader {
+            kind: TASK_KIND.into(),
+            type_discriminator: None,
+            title: "Large".into(),
+            sections: vec![TaskSection {
+                id: "S05".into(),
+                code: "P5".into(),
+                title: "Phase".into(),
+                items: vec![TaskItem {
+                    id: "I01".into(),
+                    title: "Item".into(),
+                    code: "P5-1000".into(),
+                    ..Default::default()
+                }],
+            }],
+            extra: BTreeMap::new(),
+        };
+        assign_missing_codes(&mut header);
+        assert_eq!(header.sections[0].items[0].code, "P5-1000");
+        assert!(public_codes_match("P5-001000", "P5-1000"));
     }
 
     #[test]

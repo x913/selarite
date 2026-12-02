@@ -23,7 +23,7 @@ const initialSections: TaskSection[] = [
     items: [
       {
         id: "mechanics-1",
-        code: "P1-00001",
+        code: "P1-001",
         title: "Реализовать диалоги NPC",
         status: "done",
         priority: "normal",
@@ -32,7 +32,7 @@ const initialSections: TaskSection[] = [
       },
       {
         id: "mechanics-2",
-        code: "P1-00002",
+        code: "P1-002",
         title: "Реализовать работу NPC",
         status: "active",
         priority: "high",
@@ -48,7 +48,7 @@ const initialSections: TaskSection[] = [
     items: [
       {
         id: "city-1",
-        code: "P2-00001",
+        code: "P2-001",
         title: "Посещение магазина NPC",
         status: "done",
         priority: "low",
@@ -57,7 +57,7 @@ const initialSections: TaskSection[] = [
       },
       {
         id: "city-2",
-        code: "P2-00002",
+        code: "P2-002",
         title: "Причины пропуска работы",
         status: "discussion",
         priority: "normal",
@@ -104,7 +104,7 @@ function Preview() {
         });
       }
       const existingIds = new Set(current.flatMap((value) => value.items.map((candidate) => candidate.id)));
-      const code = item.code || `${section.code ?? `P${sectionIndex + 1}`}-${String(nextItemNumber(section)).padStart(5, "0")}`;
+      const code = item.code || `${section.code ?? `P${sectionIndex + 1}`}-${String(nextItemNumber(section)).padStart(3, "0")}`;
       const created = { ...item, id: stableId(section.id, existingIds), code };
       return current.map((value, index) => index !== sectionIndex ? value : {
         ...value,
@@ -129,7 +129,7 @@ function Preview() {
           ...item,
           id: source.id,
           code: target
-            ? `${target.code ?? `P${targetIndex + 1}`}-${String(nextItemNumber(target)).padStart(5, "0")}`
+            ? `${target.code ?? `P${targetIndex + 1}`}-${String(nextItemNumber(target)).padStart(3, "0")}`
             : item.code || source.code,
           prerequisites: item.prerequisites ?? source.prerequisites,
         }
