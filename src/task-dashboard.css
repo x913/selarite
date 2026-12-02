@@ -156,6 +156,30 @@
 .task-link { border: 0; padding: 0; background: transparent; color: #2f7050; font: 11px ui-monospace, monospace; text-decoration: underline; text-underline-offset: 2px; }
 .task-item-actions { display: inline-flex; align-items: center; gap: 1px; white-space: nowrap; }
 .task-item-actions .astryx-button { width: 27px; min-width: 27px; height: 27px; }
+.task-commit-popover-wrap { position: relative; display: inline-flex; align-items: center; }
+.task-commit-count { position: absolute; top: -2px; right: -1px; min-width: 13px; height: 13px; padding: 0 3px; border-radius: 7px; background: #38744e; color: #fff; font-size: 9px; line-height: 13px; text-align: center; pointer-events: none; }
+.task-commit-popover { position: fixed; z-index: 100; width: min(300px, 70vw); max-height: 190px; overflow: auto; padding: 4px; border: 1px solid #cbd8cf; border-radius: 7px; background: #fff; box-shadow: 0 8px 24px #18282028; }
+.task-commit-popover-row { display: flex; flex-direction: column; align-items: flex-start; width: 100%; gap: 2px; padding: 6px 7px; border: 0; border-radius: 4px; background: transparent; color: #334239; text-align: left; cursor: pointer; }
+.task-commit-popover-row:hover, .task-commit-popover-row:focus-visible { background: #eef5ef; outline: none; }
+.task-commit-popover-row code { color: #2f7050; font: 11px ui-monospace, monospace; }
+.task-commit-popover-row span { max-width: 100%; overflow: hidden; color: #6b796f; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.task-commits { display: grid; gap: 7px; }
+.task-commits legend { display: flex; align-items: center; gap: 6px; width: 100%; }
+.task-commit-add, .task-commit-remove { display: inline-flex; align-items: center; justify-content: center; border: 1px solid #ccd8d0; border-radius: 5px; background: #fff; color: #4e6657; cursor: pointer; }
+.task-commit-add { width: 23px; height: 23px; padding: 3px; }
+.task-commit-add:hover, .task-commit-add:focus-visible, .task-commit-remove:hover, .task-commit-remove:focus-visible { border-color: #69967c; color: #286847; outline: none; }
+.task-commit-list { display: flex; flex-direction: column; gap: 4px; max-height: 124px; overflow-y: auto; padding-right: 2px; }
+.task-commit-row { display: flex; align-items: center; gap: 4px; min-height: 27px; padding: 2px 4px 2px 7px; border: 1px solid #e1e8e3; border-radius: 5px; background: #fafcfb; }
+.task-commit-link { display: flex; min-width: 0; flex: 1; align-items: baseline; gap: 7px; overflow: hidden; border: 0; padding: 2px 0; background: transparent; color: #334239; text-align: left; cursor: pointer; }
+.task-commit-link:hover code, .task-commit-link:focus-visible code { color: #286847; text-decoration: underline; text-underline-offset: 2px; }
+.task-commit-link code { flex: none; color: #2f7050; font: 11px ui-monospace, monospace; }
+.task-commit-link span { min-width: 0; overflow: hidden; color: #68766d; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.task-commit-remove { width: 22px; height: 22px; padding: 3px; border: 0; background: transparent; }
+.task-commits-empty { color: #89948d; font-size: 11px; }
+.task-commit-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: center; gap: 5px; }
+.task-commit-form-actions { display: inline-flex; gap: 2px; }
+.task-commit-form input { min-width: 0; }
+.task-commit-error { grid-column: 1 / -1; color: #983328; font-size: 11px; }
 .task-inline-select { width: max-content; min-width: 0; }
 .task-inline-select .popover-select-trigger { width: max-content; min-width: 0; min-height: 25px; height: 25px; gap: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: #334039; font-size: 12px; }
 .task-inline-select .popover-select-trigger:hover:not(:disabled), .task-inline-select .popover-select-trigger[aria-expanded='true'] { border: 0; background: transparent; color: #286847; }

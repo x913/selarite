@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { Button } from "@astryxdesign/core/Button";
 import { pixel, proportional, Table } from "@astryxdesign/core/Table";
 import {
@@ -14,18 +15,21 @@ import {
   ChevronUp,
   Copy,
   Filter,
+  GitCommit,
   Plus,
   Search,
   Trash2,
   X,
 } from "lucide-react";
 import PopoverSelect from "./PopoverSelect";
+import { openTaskCommit } from "./desktop";
 import "./task-dashboard.css";
 
 export const statusOrder = ["discussion", "planned", "active", "done"] as const;
 export type TaskStatus = typeof statusOrder[number];
 export const priorityOrder = ["low", "normal", "high"] as const;
 export type TaskPriority = typeof priorityOrder[number];
+export type TaskCommit = { url: string; message?: string };
 export type TaskItem = {
   id: string;
   /** Stable public display code (for example P1-001); id remains the storage key. */
@@ -35,6 +39,7 @@ export type TaskItem = {
   priority: TaskPriority;
   tags: string[];
   prerequisites: string[];
+  commits?: TaskCommit[];
 };
 export type TaskSection = { id: string; code?: string; title: string; items: TaskItem[] };
 export type TaskDocument = {
@@ -57,6 +62,7 @@ export type TaskDraft = {
   priority: TaskPriority;
   tags: string[];
   dependencies: string[];
+  commits: TaskCommit[];
 };
 
 const copy = {
@@ -109,6 +115,15 @@ const copy = {
     deleteTaskWarning: "This item will be removed from the task document.",
     findDependency: "Title or ID",
     cycle: "Would create a circular dependency",
+    commits: "Commits",
+    addCommit: "Add commit",
+    commitUrl: "Commit URL",
+    commitMessage: "Message (optional)",
+    commitUrlPlaceholder: "https://github.com/.../commit/...",
+    removeCommit: "Remove commit",
+    openCommit: "Open commit",
+    invalidCommitUrl: "Enter a valid commit URL",
+    noCommits: "No commits linked yet",
   },
   ru: {
     search: "Название, тег, статус, ID…",
@@ -159,6 +174,15 @@ const copy = {
     deleteTaskWarning: "Пункт будет удалён из документа задачи.",
     findDependency: "Название или ID",
     cycle: "Создаст круговую зависимость",
+    commits: "Коммиты",
+    addCommit: "Добавить коммит",
+    commitUrl: "URL коммита",
+    commitMessage: "Сообщение (необязательно)",
+    commitUrlPlaceholder: "https://github.com/.../commit/...",
+    removeCommit: "Удалить коммит",
+    openCommit: "Открыть коммит",
+    invalidCommitUrl: "Введите корректный URL коммита",
+    noCommits: "Связанных коммитов пока нет",
   },
 };
 type Labels = typeof copy.en;
@@ -427,6 +451,141 @@ function blockedDependencies(tasks: Task[], original: Task | null) {
   return blocked;
 }
 
+const taskCommits = (item: Pick<TaskItem, "commits">): TaskCommit[] =>
+  Array.isArray(item.commits) ? item.commits : [];
+
+const validCommitUrl = (value: string) => {
+  try {
+    const parsed = new URL(value);
+    const path = parsed.pathname.replace(/\/+$/, "");
+    if (!/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password || !/(^|\/)(?:-\/)?commits?\/[0-9a-f]{7,64}$/i.test(path)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+const commitLabel = (commit: TaskCommit) => {
+  const hash = validCommitUrl(commit.url)?.pathname.replace(/\/+$/, "").split("/").at(-1);
+  return hash ? hash.slice(0, 12) : commit.url;
+};
+
+function CommitEditor({
+  commits,
+  labels,
+  change,
+  onPendingChange,
+}: {
+  commits: TaskCommit[];
+  labels: Labels;
+  change: (commits: TaskCommit[]) => void;
+  onPendingChange: (pending: boolean) => void;
+}) {
+  const [adding, setAdding] = useState(false);
+  const [url, setUrl] = useState("");
+  const [message, setMessage] = useState("");
+  const [commitError, setCommitError] = useState("");
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    event.stopPropagation();
+    if (event.key === "Escape") {
+      event.preventDefault();
+      cancel();
+    } else if (
+      event.key === "Enter" &&
+      !event.nativeEvent.isComposing &&
+      event.nativeEvent.keyCode !== 229
+    ) {
+      event.preventDefault();
+      add();
+    }
+  };
+  const add = () => {
+    const value = url.trim();
+    if (!validCommitUrl(value)) {
+      setCommitError(labels.invalidCommitUrl);
+      return;
+    }
+    const existing = commits.find((commit) => commit.url === value);
+    const next = existing
+      ? { ...existing, ...(message.trim() ? { message: message.trim() } : {}) }
+      : { url: value, ...(message.trim() ? { message: message.trim() } : {}) };
+    change([next, ...commits.filter((commit) => commit !== existing)]);
+    setUrl("");
+    setMessage("");
+    setCommitError("");
+    setAdding(false);
+    onPendingChange(false);
+  };
+  const cancel = () => { setAdding(false); setUrl(""); setMessage(""); setCommitError(""); onPendingChange(false); };
+  return (
+    <fieldset className="task-commits">
+      <legend>
+        <span>{labels.commits}</span>
+        <button
+          type="button"
+          className="task-commit-add"
+          title={labels.addCommit}
+          aria-label={labels.addCommit}
+          onClick={() => { setAdding(true); setCommitError(""); onPendingChange(true); }}
+        ><Plus size={15} /></button>
+      </legend>
+      {adding && (
+        <div className="task-commit-form">
+          <input
+            autoFocus
+            type="url"
+            value={url}
+            placeholder={labels.commitUrlPlaceholder}
+            aria-label={labels.commitUrl}
+            onChange={(event) => setUrl(event.target.value)}
+            onKeyDown={handleKeyDown}
+          />
+          <input
+            value={message}
+            placeholder={labels.commitMessage}
+            aria-label={labels.commitMessage}
+            onChange={(event) => setMessage(event.target.value)}
+            onKeyDown={handleKeyDown}
+          />
+          <span className="task-commit-form-actions">
+            <Button label={labels.addCommit} tooltip={labels.addCommit} variant="primary" size="sm" isIconOnly icon={<Check size={14} />} onClick={add} type="button" />
+            <Button label={labels.close} tooltip={labels.close} variant="ghost" size="sm" isIconOnly icon={<X size={14} />} onClick={cancel} type="button" />
+          </span>
+          {commitError && <span className="task-commit-error" role="alert">{commitError}</span>}
+        </div>
+      )}
+      {!adding && commitError && <span className="task-commit-error" role="alert">{commitError}</span>}
+      {commits.length > 0 ? (
+        <div className="task-commit-list" aria-label={labels.commits}>
+          {commits.map((commit) => (
+            <div className="task-commit-row" key={`${commit.url}-${commit.message ?? ""}`}>
+              <button
+                className="task-commit-link"
+                type="button"
+                title={labels.openCommit}
+                onClick={async () => {
+                  try { await openTaskCommit(commit.url); }
+                  catch (reason) { setCommitError(String(reason)); }
+                }}
+              >
+                <code>{commitLabel(commit)}</code>
+                {commit.message && <span>{commit.message}</span>}
+              </button>
+              <button
+                type="button"
+                className="task-commit-remove"
+                title={labels.removeCommit}
+                aria-label={`${labels.removeCommit} ${commitLabel(commit)}`}
+                onClick={() => change(commits.filter((value) => value !== commit))}
+              ><X size={13} /></button>
+            </div>
+          ))}
+        </div>
+      ) : !adding ? <p className="task-commits-empty">{labels.noCommits}</p> : null}
+    </fieldset>
+  );
+}
+
 function Editor({
   original,
   copyMode = false,
@@ -456,6 +615,7 @@ function Editor({
   const busyRef = useRef(false);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState("");
+  const [pendingCommit, setPendingCommit] = useState(false);
   const phase = draft.phase || newSection.trim();
   const choices = tasks.filter((task) =>
     task.id !== original?.id &&
@@ -470,7 +630,7 @@ function Editor({
     } else close();
   };
   const performSave = async () => {
-    if (!valid || busyRef.current) return;
+    if (!valid || busyRef.current || pendingCommit) return;
     busyRef.current = true;
     setBusy(true);
     setError("");
@@ -531,13 +691,12 @@ function Editor({
             isIconOnly
             icon={<Check size={17} />}
             type="submit"
-            isDisabled={!valid || busy}
+            isDisabled={!valid || busy || pendingCommit}
           />
         </>
       }
     >
-      {!confirm && (
-        <fieldset className="task-editor-body" disabled={busy}>
+      <fieldset className="task-editor-body" disabled={busy} hidden={confirm}>
           <div className="task-fields">
             <label>
               {labels.title}
@@ -636,8 +795,13 @@ function Editor({
               })}
             </div>
           </fieldset>
-        </fieldset>
-      )}
+          <CommitEditor
+            commits={draft.commits}
+            labels={labels}
+            change={(commits) => setDraft({ ...draft, commits })}
+            onPendingChange={setPendingCommit}
+          />
+      </fieldset>
     </Modal>
   );
 }
@@ -704,6 +868,94 @@ function Confirm(
         <p>{message}</p>
       </div>
     </Modal>
+  );
+}
+
+function CommitPopover({
+  item,
+  labels,
+  onError,
+}: {
+  item: TaskItem;
+  labels: Labels;
+  onError: (message: string) => void;
+}) {
+  const commits = taskCommits(item);
+  const [open, setOpen] = useState(false);
+  const [menuPosition, setMenuPosition] = useState<{ top: number; right: number } | null>(null);
+  const ref = useRef<HTMLSpanElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const reposition = () => {
+      const rect = ref.current?.getBoundingClientRect();
+      if (rect) {
+        const height = Math.min(190, window.innerHeight - 16);
+        const top = rect.bottom + 4 + height <= window.innerHeight
+          ? rect.bottom + 4
+          : Math.max(8, rect.top - height - 4);
+        setMenuPosition({ top, right: Math.max(8, window.innerWidth - rect.right) });
+      }
+    };
+    reposition();
+    const outside = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (!ref.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.preventDefault(); setOpen(false); }
+    };
+    document.addEventListener("mousedown", outside);
+    document.addEventListener("keydown", escape);
+    window.addEventListener("resize", reposition);
+    window.addEventListener("scroll", reposition, true);
+    return () => {
+      document.removeEventListener("mousedown", outside);
+      document.removeEventListener("keydown", escape);
+      window.removeEventListener("resize", reposition);
+      window.removeEventListener("scroll", reposition, true);
+    };
+  }, [open]);
+  if (!commits.length) return null;
+  return (
+    <span className="task-commit-popover-wrap" ref={ref}>
+      <Button
+        label={labels.commits}
+        tooltip={labels.commits}
+        variant="ghost"
+        size="sm"
+        isIconOnly
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        icon={<GitCommit size={15} />}
+        onClick={(event) => { event.stopPropagation(); setOpen((value) => !value); }}
+      />
+      {commits.length > 1 && <span className="task-commit-count" aria-hidden="true">{commits.length}</span>}
+      {open && menuPosition && createPortal(
+        <div ref={menuRef} className="task-commit-popover" role="dialog" aria-label={labels.commits} style={{ top: menuPosition.top, right: menuPosition.right }}>
+          {commits.map((commit) => (
+            <button
+              type="button"
+              className="task-commit-popover-row"
+              key={`${commit.url}-${commit.message ?? ""}`}
+              onClick={async (event) => {
+                event.stopPropagation();
+                try {
+                  await openTaskCommit(commit.url);
+                  setOpen(false);
+                } catch (reason) {
+                  onError(String(reason));
+                }
+              }}
+            >
+              <code>{commitLabel(commit)}</code>
+              <span>{commit.message || commit.url}</span>
+            </button>
+          ))}
+        </div>,
+        document.body,
+      )}
+    </span>
   );
 }
 
@@ -949,9 +1201,14 @@ export function TaskDocumentDashboard(
     {
       key: "actions",
       header: "",
-      width: pixel(onDeleteItem ? 68 : 38),
+      width: pixel((onDeleteItem ? 68 : 38) + 28),
       renderCell: (item: TaskItem) => (
         <span className="task-section-actions task-item-actions">
+          <CommitPopover
+            item={item}
+            labels={labels}
+            onError={(message) => setInlineError(message)}
+          />
           <Button
             label={labels.copyTask}
             tooltip={labels.copyTask}
@@ -1222,6 +1479,7 @@ export function TaskDocumentDashboard(
               phase: editor.section.id,
               revision: "",
               dependencies: editor.item.prerequisites,
+              commits: taskCommits(editor.item),
             }
             : null}
           initial={{
@@ -1233,6 +1491,7 @@ export function TaskDocumentDashboard(
             priority: editor.item?.priority ?? "normal",
             tags: editor.item?.tags ?? [],
             dependencies: editor.item?.prerequisites ?? [],
+            commits: editor.copyMode ? [] : taskCommits(editor.item ?? { commits: [] }),
           }}
           tasks={flat}
           sections={sections.map((section) => ({
@@ -1251,6 +1510,7 @@ export function TaskDocumentDashboard(
               priority: draft.priority,
               tags: draft.tags,
               prerequisites: draft.dependencies,
+              commits: draft.commits,
             } satisfies TaskItem;
             const target = sections.find((section) =>
               section.id === draft.phase

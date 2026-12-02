@@ -2450,6 +2450,43 @@ fn reveal_in_finder(path: String, entry_path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn open_task_commit(url: String) -> Result<(), String> {
+    tasks::validate_commit_url(&url)?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        let mut command = {
+            let mut command = Command::new("open");
+            command.arg(&url);
+            command
+        };
+        #[cfg(target_os = "windows")]
+        let mut command = {
+            let mut command = Command::new("rundll32.exe");
+            command.args(["url.dll,FileProtocolHandler", &url]);
+            command
+        };
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let mut command = {
+            let mut command = Command::new("xdg-open");
+            command.arg(&url);
+            command
+        };
+
+        let status = command
+            .status()
+            .map_err(|error| format!("Could not open commit URL: {error}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("Could not open commit URL: launcher exited with {status}"))
+        }
+    })
+    .await
+    .map_err(|error| format!("Could not open commit URL: {error}"))?
+}
+
+#[tauri::command]
 fn git_overview(path: String, note_path: Option<String>) -> Result<GitOverview, String> {
     let root = library_root(&path)?;
     let status = git_output(&root, &["status", "--porcelain"])?;
@@ -2856,6 +2893,19 @@ pub mod mcp {
     }
 
     #[derive(Debug, Deserialize, schemars::JsonSchema)]
+    pub struct AttachTaskCommitParams {
+        pub task_path: String,
+        pub section_id: String,
+        pub item_id: String,
+        /// HTTP(S) repository commit URL, for example GitHub /commit/<sha>, GitLab /-/commit/<sha>, or Bitbucket /commits/<sha>; optional #diff fragments are allowed.
+        pub url: String,
+        /// Optional human-readable commit message. Empty messages are omitted.
+        pub message: Option<String>,
+        /// Revision returned by read_task or the preceding mutation.
+        pub expected_revision: String,
+    }
+
+    #[derive(Debug, Deserialize, schemars::JsonSchema)]
     pub struct DeleteTaskItemParams {
         pub task_path: String,
         pub section_id: String,
@@ -2932,7 +2982,7 @@ pub mod mcp {
         }
 
         #[tool(
-            description = "Read one task document by library-relative path, including its title, body, ordered sections, stable item IDs, user-facing item codes, statuses, priorities, tags, prerequisites, and current revision."
+            description = "Read one task document by library-relative path, including its title, body, ordered sections, stable item IDs, user-facing item codes, statuses, priorities, tags, prerequisites, attached repository commits (newest first), and current revision."
         )]
         fn read_task(&self, Parameters(params): Parameters<TaskPathParams>) -> String {
             Self::tool_result(tasks::get_document(&self.library_root, &params.task_path))
@@ -2974,6 +3024,7 @@ pub mod mcp {
                         prerequisites,
                         code: String::new(),
                         priority: params.priority.unwrap_or_else(|| "normal".to_owned()),
+                        commits: Vec::new(),
                     },
                     Some(&params.expected_revision),
                 )
@@ -3006,12 +3057,36 @@ pub mod mcp {
                     },
                     code: String::new(),
                     priority: params.priority.unwrap_or(existing.priority),
+                    commits: existing.commits,
                 };
                 tasks::save_item(
                     &self.library_root,
                     &params.task_path,
                     &section_id,
                     item,
+                    Some(&params.expected_revision),
+                )
+            })())
+        }
+
+        #[tool(
+            description = "Attach an external repository commit to a task item. url must be an HTTP(S) commit link with a /commit/<sha>, /commits/<sha>, or /-/commit/<sha> path; GitHub, GitLab, Bitbucket, and compatible self-hosted repositories are supported. The commit ID must be a hexadecimal short/full SHA of 7-64 characters; query parameters and optional #diff fragments are preserved, but credentials are rejected. Duplicate URLs are deduplicated and moved to the front (newest first). expected_revision is required."
+        )]
+        fn attach_task_commit(
+            &self,
+            Parameters(params): Parameters<AttachTaskCommitParams>,
+        ) -> String {
+            Self::tool_result((|| {
+                let document = tasks::get_document(&self.library_root, &params.task_path)?;
+                let section_id = tasks::resolve_section_reference(&document, &params.section_id)?;
+                let item_id = tasks::resolve_item_reference(&document, &params.item_id)?;
+                tasks::attach_commit(
+                    &self.library_root,
+                    &params.task_path,
+                    &section_id,
+                    &item_id,
+                    params.url,
+                    params.message,
                     Some(&params.expected_revision),
                 )
             })())
@@ -3410,6 +3485,7 @@ pub fn run() {
             delete_folder,
             create_folder,
             reveal_in_finder,
+            open_task_commit,
             git_overview,
             mcp_connection_config,
             tasks::list_task_documents,

@@ -173,6 +173,7 @@ export async function deleteTask(path: string, taskPath: string): Promise<void> 
 export async function deleteFolder(path: string, folderPath: string): Promise<void> { return invoke<void>('delete_folder', { path, folderPath }); }
 export async function createFolder(path: string, parentPath: string, name: string): Promise<string> { return invoke<string>('create_folder', { path, parentPath, name }); }
 export async function revealInFinder(path: string, entryPath: string): Promise<void> { return invoke<void>('reveal_in_finder', { path, entryPath }); }
+export async function openTaskCommit(url: string): Promise<void> { return invoke<void>('open_task_commit', { url }); }
 
 export async function getLibraryTags(path: string): Promise<string[]> { return invoke<string[]>('library_tags', { path }); }
 export async function createLibraryTag(path: string, name: string): Promise<string[]> { return invoke<string[]>('create_library_tag', { path, name }); }

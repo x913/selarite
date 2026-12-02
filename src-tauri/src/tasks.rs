@@ -85,6 +85,17 @@ pub struct TaskItem {
     pub code: String,
     #[serde(default = "default_task_priority")]
     pub priority: String,
+    /// External repository commit links, newest first.
+    #[serde(default)]
+    pub commits: Vec<TaskCommit>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskCommit {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 impl Default for TaskItem {
@@ -97,6 +108,7 @@ impl Default for TaskItem {
             prerequisites: Vec::new(),
             code: String::new(),
             priority: default_task_priority(),
+            commits: Vec::new(),
         }
     }
 }
@@ -288,6 +300,53 @@ fn normalize_task_item(item: &mut TaskItem) -> Result<(), String> {
     seen.clear();
     item.prerequisites
         .retain(|id| !id.is_empty() && seen.insert(id.clone()));
+    let mut commit_urls = HashSet::new();
+    let mut commits = Vec::with_capacity(item.commits.len());
+    for mut commit in item.commits.drain(..) {
+        commit.url = commit.url.trim().to_owned();
+        validate_commit_url(&commit.url)?;
+        commit.message = commit
+            .message
+            .take()
+            .map(|message| message.trim().to_owned())
+            .filter(|message| !message.is_empty());
+        if commit_urls.insert(commit.url.clone()) {
+            commits.push(commit);
+        }
+    }
+    item.commits = commits;
+    Ok(())
+}
+
+pub(super) fn validate_commit_url(value: &str) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(value)
+        .map_err(|_| "Commit URL must be a valid HTTP(S) URL.".to_owned())?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none_or(str::is_empty)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err("Commit URL must be a valid HTTP(S) URL without credentials.".into());
+    }
+    let segments = parsed
+        .path_segments()
+        .map(|segments| segments.filter(|segment| !segment.is_empty()).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let marker = segments.iter().rposition(|segment| {
+        segment.eq_ignore_ascii_case("commit") || segment.eq_ignore_ascii_case("commits")
+    });
+    let Some(marker) = marker else {
+        return Err("Commit URL must identify a commit using /commit/<id>, /commits/<id>, or /-/commit/<id>.".into());
+    };
+    let Some(id) = segments.get(marker + 1) else {
+        return Err("Commit URL must include a commit identifier after its commit path.".into());
+    };
+    if segments.len() != marker + 2
+        || !(7..=64).contains(&id.len())
+        || !id.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err("Commit URL must include a valid commit identifier.".into());
+    }
     Ok(())
 }
 
@@ -797,6 +856,43 @@ pub(super) fn save_item(
     })
 }
 
+pub(super) fn attach_commit(
+    root: &Path,
+    path: &str,
+    section_id: &str,
+    item_id: &str,
+    url: String,
+    message: Option<String>,
+    expected_revision: Option<&str>,
+) -> Result<TaskDocument, String> {
+    let url = url.trim().to_owned();
+    validate_commit_url(&url)?;
+    let message = message
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    update_document(root, path, expected_revision, move |header, _| {
+        let item = header
+            .sections
+            .iter_mut()
+            .find(|section| section.id == section_id)
+            .and_then(|section| section.items.iter_mut().find(|item| item.id == item_id))
+            .ok_or("This task item no longer exists.")?;
+        if let Some(position) = item.commits.iter().position(|commit| commit.url == url) {
+            let existing = item.commits.remove(position);
+            item.commits.insert(
+                0,
+                TaskCommit {
+                    url,
+                    message: message.or(existing.message),
+                },
+            );
+        } else {
+            item.commits.insert(0, TaskCommit { url, message });
+        }
+        Ok(())
+    })
+}
+
 pub(super) fn delete_section(
     root: &Path,
     path: &str,
@@ -1062,6 +1158,69 @@ mod tests {
     }
 
     #[test]
+    fn commit_links_are_validated_and_attached_newest_first_without_duplicates() {
+        assert!(validate_commit_url("https://github.com/acme/commit-repo/commit/0123456#diff").is_ok());
+        assert!(validate_commit_url("https://git.example.test/group/commit/-/commit/abcdef1234567890").is_ok());
+        assert!(validate_commit_url("https://bitbucket.org/acme/repo/commits/0123456789abcdef").is_ok());
+        assert!(validate_commit_url("https://github.com/acme/repo/commit/main").is_err());
+        assert!(validate_commit_url("https://github.com/acme/repo/commit/0123456?diff=split#diff").is_ok());
+
+        let lib = Library::new();
+        let legacy = lib.0.join("Legacy.md");
+        fs::write(
+            &legacy,
+            "+++\nkind = 'task'\ntitle = 'Legacy'\n[[sections]]\nid = 'S01'\ntitle = 'First'\n[[sections.items]]\nid = 'I01'\ntitle = 'One'\n+++\n# body\n",
+        )
+        .unwrap();
+        let before = get_document(&lib.0, "Legacy.md").unwrap();
+        assert!(before.sections[0].items[0].commits.is_empty());
+        let updated = attach_commit(
+            &lib.0,
+            "Legacy.md",
+            "S01",
+            "I01",
+            "https://github.com/acme/repo/commit/0123456".into(),
+            Some("first".into()),
+            Some(&before.revision),
+        )
+        .unwrap();
+        let updated = attach_commit(
+            &lib.0,
+            "Legacy.md",
+            "S01",
+            "I01",
+            "https://github.com/acme/repo/commit/abcdef1".into(),
+            None,
+            Some(&updated.revision),
+        )
+        .unwrap();
+        let duplicate = attach_commit(
+            &lib.0,
+            "Legacy.md",
+            "S01",
+            "I01",
+            "https://github.com/acme/repo/commit/0123456".into(),
+            Some("updated".into()),
+            Some(&updated.revision),
+        )
+        .unwrap();
+        let commits = &duplicate.sections[0].items[0].commits;
+        assert_eq!(commits.len(), 2);
+        assert!(commits[0].url.ends_with("0123456"));
+        assert_eq!(commits[0].message.as_deref(), Some("updated"));
+        assert!(attach_commit(
+            &lib.0,
+            "Legacy.md",
+            "S01",
+            "I01",
+            "https://github.com/acme/repo/commit/7654321".into(),
+            None,
+            Some(&updated.revision),
+        )
+        .is_err());
+    }
+
+    #[test]
     fn generated_item_ids_reserve_existing_ids_in_later_sections() {
         let lib = Library::new();
         let created = create_document(&lib.0, "", "Roadmap").unwrap();
@@ -1145,6 +1304,7 @@ mod tests {
                 prerequisites: Vec::new(),
                 code: String::new(),
                 priority: blocker.priority.clone(),
+                commits: blocker.commits.clone(),
             },
             Some(&dependent.revision),
         )
