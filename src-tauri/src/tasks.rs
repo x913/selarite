@@ -329,6 +329,21 @@ pub struct TaskItem {
     /// External repository commit links, newest first.
     #[serde(default)]
     pub commits: Vec<TaskCommit>,
+    /// Historical agent runs, keyed by stable run ID.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<TaskRun>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskRun {
+    pub run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -351,6 +366,7 @@ impl Default for TaskItem {
             aliases: Vec::new(),
             priority: default_task_priority(),
             commits: Vec::new(),
+            runs: Vec::new(),
         }
     }
 }
@@ -1265,7 +1281,20 @@ pub(super) fn save_item(
             item.id = String::new();
             item.code.clear();
             item.aliases.clear();
+            // Runs belong to the stable item identity. A normal save that
+            // creates an item must never fabricate history supplied by a
+            // caller copying another item.
+            item.runs.clear();
         } else {
+            let existing_runs = header
+                .sections
+                .iter()
+                .flat_map(|section| section.items.iter())
+                .find(|existing| existing.id == item.id)
+                .map(|existing| existing.runs.clone());
+            // Editing or moving an existing item carries its history forward;
+            // the ordinary item-save payload cannot replace or clone it.
+            item.runs = existing_runs.unwrap_or_default();
             let old_section = header
                 .sections
                 .iter()
@@ -1345,6 +1374,70 @@ pub(super) fn attach_commit(
             );
         } else {
             item.commits.insert(0, TaskCommit { url, message });
+        }
+        Ok(())
+    })
+}
+
+const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
+fn validate_task_run(mut run: TaskRun) -> Result<TaskRun, String> {
+    run.run_id = run.run_id.trim().to_owned();
+    if run.run_id.is_empty() {
+        return Err("Run ID cannot be empty.".into());
+    }
+    run.model = run
+        .model
+        .take()
+        .map(|model| model.trim().to_owned())
+        .filter(|model| !model.is_empty());
+    if run.model.is_none() && run.duration_seconds.is_none() && run.total_tokens.is_none() {
+        return Err("Provide at least one run field: model, duration, or total tokens.".into());
+    }
+    for (name, value) in [
+        ("duration", run.duration_seconds),
+        ("total token", run.total_tokens),
+    ] {
+        if value.is_some_and(|value| value > MAX_SAFE_INTEGER) {
+            return Err(format!("Run {name} value exceeds JavaScript's safe integer range."));
+        }
+    }
+    Ok(run)
+}
+
+/// Record cumulative metrics for one agent run without replacing the rest of
+/// the task item. References accept stable IDs, current codes, and aliases.
+pub(super) fn record_task_run(
+    root: &Path,
+    path: &str,
+    section_ref: &str,
+    item_ref: &str,
+    run: TaskRun,
+    expected_revision: Option<&str>,
+) -> Result<TaskDocument, String> {
+    let run = validate_task_run(run)?;
+    let (_, document, _) = load_task_document(root, path)?;
+    let section_id = resolve_section_reference(&document, section_ref)?;
+    let item_id = resolve_item_reference(&document, item_ref)?;
+    update_document(root, path, expected_revision, move |header, _| {
+        let item = header
+            .sections
+            .iter_mut()
+            .find(|section| section.id == section_id)
+            .and_then(|section| section.items.iter_mut().find(|item| item.id == item_id))
+            .ok_or("This task item no longer exists.")?;
+        if let Some(existing) = item.runs.iter_mut().find(|existing| existing.run_id == run.run_id) {
+            if let Some(model) = run.model.clone() {
+                existing.model = Some(model);
+            }
+            if let Some(duration) = run.duration_seconds {
+                existing.duration_seconds = Some(duration);
+            }
+            if let Some(total_tokens) = run.total_tokens {
+                existing.total_tokens = Some(total_tokens);
+            }
+        } else {
+            item.runs.push(run);
         }
         Ok(())
     })
@@ -1696,6 +1789,68 @@ mod tests {
     }
 
     #[test]
+    fn task_runs_upsert_by_id_preserve_omissions_and_survive_item_mutations() {
+        let lib = Library::new();
+        let created = create_document(&lib.0, "", "Runs").unwrap();
+        let section = add_section(&lib.0, &created.path, "Now", Some(&created.revision)).unwrap();
+        let section_id = section.sections[0].id.clone();
+        let document = save_item(
+            &lib.0,
+            &section.path,
+            &section_id,
+            TaskItem { title: "Work".into(), ..Default::default() },
+            Some(&section.revision),
+        ).unwrap();
+        let item = &document.sections[0].items[0];
+        let item_id = item.id.clone();
+        let item_code = item.code.clone();
+
+        let document = record_task_run(
+            &lib.0, &document.path, &section_id, &item_code,
+            TaskRun { run_id: " run-1 ".into(), model: Some(" model-a ".into()), duration_seconds: Some(12), total_tokens: None },
+            Some(&document.revision),
+        ).unwrap();
+        let document = record_task_run(
+            &lib.0, &document.path, "P1", &item_id,
+            TaskRun { run_id: "run-1".into(), model: None, duration_seconds: None, total_tokens: Some(99) },
+            Some(&document.revision),
+        ).unwrap();
+        let run = &document.sections[0].items[0].runs[0];
+        assert_eq!(run.run_id, "run-1");
+        assert_eq!(run.model.as_deref(), Some("model-a"));
+        assert_eq!(run.duration_seconds, Some(12));
+        assert_eq!(run.total_tokens, Some(99));
+
+        let edited = save_item(
+            &lib.0, &document.path, &section_id,
+            TaskItem { id: item_id.clone(), title: "Renamed".into(), status: "active".into(), runs: vec![TaskRun { run_id: "fabricated".into(), model: Some("bad".into()), duration_seconds: Some(1), total_tokens: None },], ..Default::default() },
+            Some(&document.revision),
+        ).unwrap();
+        assert_eq!(edited.sections[0].items[0].runs, vec![run.clone()]);
+
+        let committed = attach_commit(
+            &lib.0, &edited.path, &section_id, &item_id,
+            "https://github.com/acme/repo/commit/0123456".into(), None,
+            Some(&edited.revision),
+        ).unwrap();
+        assert_eq!(committed.sections[0].items[0].runs, edited.sections[0].items[0].runs);
+        let json = serde_json::to_value(&committed.sections[0].items[0].runs[0]).unwrap();
+        assert_eq!(json["runId"], "run-1");
+        assert_eq!(json["durationSeconds"], 12);
+        assert_eq!(json["totalTokens"], 99);
+    }
+
+    #[test]
+    fn task_runs_reject_invalid_or_unsafe_values() {
+        let invalid = [
+            TaskRun { run_id: " ".into(), model: Some("gpt".into()), duration_seconds: None, total_tokens: None },
+            TaskRun { run_id: "r".into(), model: None, duration_seconds: None, total_tokens: None },
+            TaskRun { run_id: "r".into(), model: None, duration_seconds: Some(MAX_SAFE_INTEGER + 1), total_tokens: None },
+        ];
+        for run in invalid { assert!(validate_task_run(run).is_err()); }
+    }
+
+    #[test]
     fn generated_item_ids_reserve_existing_ids_in_later_sections() {
         let lib = Library::new();
         let created = create_document(&lib.0, "", "Roadmap").unwrap();
@@ -1781,6 +1936,7 @@ mod tests {
                 aliases: blocker.aliases.clone(),
                 priority: blocker.priority.clone(),
                 commits: blocker.commits.clone(),
+                runs: blocker.runs.clone(),
             },
             Some(&dependent.revision),
         )

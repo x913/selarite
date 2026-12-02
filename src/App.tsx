@@ -6,6 +6,7 @@ import { ArrowUp, Check, ChevronDown, Columns2, FileText, FolderOpen, FolderPlus
 import { marked } from 'marked';
 import TaskWorkspace from './TaskWorkspace';
 import { getTaskProgress } from './TaskDashboard';
+import { TaskRunUsage } from './TaskRunUsage';
 import PopoverSelect from './PopoverSelect';
 import LibraryChooser from './LibraryChooser';
 import { FlashcardEditorDock, FlashcardsPanel, ReviewSession, isFlashcardDraftDirty, type FlashcardDraft, type ReviewScope } from './Flashcards';
@@ -711,7 +712,7 @@ function Workspace({ library }: { library: LibrarySummary }) {
   return <main className="app-shell">
     <header className="topbar">
       <Button label={libraryOpen ? 'Hide library' : 'Show library'} variant="ghost" size="sm" isIconOnly icon={libraryOpen ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />} onClick={() => setLibraryOpen(value => !value)} />
-      <nav className="breadcrumb" aria-label="Current file path"><span>{library.displayName}</span>{selectedEntry?.path && selectedEntry.path.split('/').map((part, index) => <Fragment key={`${part}-${index}`}><span>/</span><strong>{part.replace(/\.md$/, '')}</strong></Fragment>)}{breadcrumbTaskPath === task?.path && taskProgress && taskProgress.total > 0 && <span className="breadcrumb-progress" title={`${overallProgressLabel}: ${taskProgress.done}/${taskProgress.total} (${taskProgress.percent}%)`} aria-label={`${overallProgressLabel}: ${taskProgress.done}/${taskProgress.total} (${taskProgress.percent}%)`}><span>{`${taskProgress.done}/${taskProgress.total} · ${taskProgress.percent}%`}</span><progress value={taskProgress.done} max={taskProgress.total} aria-label={overallProgressLabel} /></span>}</nav>
+      <nav className="breadcrumb" aria-label="Current file path"><span>{library.displayName}</span>{selectedEntry?.path && selectedEntry.path.split('/').map((part, index) => <Fragment key={`${part}-${index}`}><span>/</span><strong>{part.replace(/\.md$/, '')}</strong></Fragment>)}{breadcrumbTaskPath === task?.path && taskProgress && taskProgress.total > 0 && <span className="breadcrumb-progress" title={`${overallProgressLabel}: ${taskProgress.done}/${taskProgress.total} (${taskProgress.percent}%)`} aria-label={`${overallProgressLabel}: ${taskProgress.done}/${taskProgress.total} (${taskProgress.percent}%)`}><span>{`${taskProgress.done}/${taskProgress.total} · ${taskProgress.percent}%`}</span><progress value={taskProgress.done} max={taskProgress.total} aria-label={overallProgressLabel} /></span>}{breadcrumbTaskPath === task?.path && task && <TaskRunUsage items={task.sections.flatMap(section => section.items)} locale={breadcrumbLocale} className="breadcrumb-run-totals" />}</nav>
       <div className="topbar-actions"><Button label="Show note panel" variant="ghost" size="sm" isIconOnly icon={<PanelRightOpen size={18} />} isDisabled={!note || tasksOpen} onClick={() => openPanel('details')} /><Button label="Settings" tooltip="Settings" variant="ghost" size="sm" isIconOnly icon={<SettingsIcon size={18} />} onClick={() => openPanel('settings')} /></div>
     </header>
     <section className="workspace">

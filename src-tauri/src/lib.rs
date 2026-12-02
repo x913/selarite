@@ -2914,6 +2914,23 @@ pub mod mcp {
     }
 
     #[derive(Debug, Deserialize, schemars::JsonSchema)]
+    pub struct RecordTaskRunParams {
+        pub task_path: String,
+        pub section_id: String,
+        pub item_id: String,
+        /// Stable identifier for one model run. Retrying the same run updates its record.
+        pub run_id: String,
+        /// Model identifier, when available.
+        pub model: Option<String>,
+        /// Cumulative duration of this run in seconds, when available. Omit when unavailable.
+        pub duration_seconds: Option<u64>,
+        /// Total tokens attributed to this run, when available. Omit when unavailable.
+        pub total_tokens: Option<u64>,
+        /// Revision returned by read_task or the preceding mutation.
+        pub expected_revision: String,
+    }
+
+    #[derive(Debug, Deserialize, schemars::JsonSchema)]
     pub struct DeleteTaskItemParams {
         pub task_path: String,
         pub section_id: String,
@@ -3000,10 +3017,34 @@ pub mod mcp {
         }
 
         #[tool(
-            description = "Read one task document by library-relative path, including its title, body, ordered sections, stable item IDs, user-facing item codes, statuses, priorities, tags, prerequisites, attached repository commits (newest first), and current revision."
+            description = "Read one task document by library-relative path, including its title, body, ordered sections, stable item IDs, user-facing item codes, statuses, priorities, tags, prerequisites, attached repository commits (newest first), model runs with optional durationSeconds and totalTokens, and current revision."
         )]
         fn read_task(&self, Parameters(params): Parameters<TaskPathParams>) -> String {
             Self::tool_result(tasks::get_document(&self.library_root, &params.task_path))
+        }
+
+        #[tool(
+            description = "Record one model run on a task item. run_id identifies the run, so retrying the same run updates its existing record instead of adding a duplicate. duration_seconds is cumulative for that run and total_tokens is the total attributed to it; omit either when unavailable. Omitted fields on an existing run are preserved. Returns the complete document and new revision. expected_revision is required."
+        )]
+        fn record_task_run(
+            &self,
+            Parameters(params): Parameters<RecordTaskRunParams>,
+        ) -> String {
+            Self::tool_result((|| {
+                tasks::record_task_run(
+                    &self.library_root,
+                    &params.task_path,
+                    &params.section_id,
+                    &params.item_id,
+                    tasks::TaskRun {
+                        run_id: params.run_id,
+                        model: params.model,
+                        duration_seconds: params.duration_seconds,
+                        total_tokens: params.total_tokens,
+                    },
+                    Some(&params.expected_revision),
+                )
+            })())
         }
 
         #[tool(
@@ -3044,6 +3085,7 @@ pub mod mcp {
                         aliases: Vec::new(),
                         priority: params.priority.unwrap_or_else(|| "normal".to_owned()),
                         commits: Vec::new(),
+                        runs: Vec::new(),
                     },
                     Some(&params.expected_revision),
                 )
@@ -3078,6 +3120,7 @@ pub mod mcp {
                     aliases: existing.aliases,
                     priority: params.priority.unwrap_or(existing.priority),
                     commits: existing.commits,
+                    runs: existing.runs,
                 };
                 tasks::save_item(
                     &self.library_root,
@@ -3406,6 +3449,52 @@ pub mod mcp {
                     .len(),
                 1
             );
+            let run_recorded: Value = serde_json::from_str(&server.record_task_run(
+                Parameters(RecordTaskRunParams {
+                    task_path: task_path.clone(),
+                    section_id: section_id.clone(),
+                    item_id: second_id.clone(),
+                    run_id: "run-1".into(),
+                    model: Some("gpt-test".into()),
+                    duration_seconds: Some(12),
+                    total_tokens: Some(345),
+                    expected_revision: updated["revision"].as_str().unwrap().into(),
+                }),
+            ))
+            .unwrap();
+            assert_eq!(run_recorded["sections"][0]["items"][1]["runs"][0]["runId"], "run-1");
+            assert_eq!(run_recorded["sections"][0]["items"][1]["runs"][0]["durationSeconds"], 12);
+            let retried: Value = serde_json::from_str(&server.record_task_run(
+                Parameters(RecordTaskRunParams {
+                    task_path: task_path.clone(),
+                    section_id: section_id.clone(),
+                    item_id: second_id.clone(),
+                    run_id: "run-1".into(),
+                    model: None,
+                    duration_seconds: Some(20),
+                    total_tokens: None,
+                    expected_revision: run_recorded["revision"].as_str().unwrap().into(),
+                }),
+            ))
+            .unwrap();
+            assert_eq!(retried["sections"][0]["items"][1]["runs"].as_array().unwrap().len(), 1);
+            assert_eq!(retried["sections"][0]["items"][1]["runs"][0]["model"], "gpt-test");
+            assert_eq!(retried["sections"][0]["items"][1]["runs"][0]["totalTokens"], 345);
+            assert_eq!(retried["sections"][0]["items"][1]["runs"][0]["durationSeconds"], 20);
+            let invalid_run: Value = serde_json::from_str(&server.record_task_run(
+                Parameters(RecordTaskRunParams {
+                    task_path: task_path.clone(),
+                    section_id: section_id.clone(),
+                    item_id: second_id.clone(),
+                    run_id: "  ".into(),
+                    model: None,
+                    duration_seconds: None,
+                    total_tokens: None,
+                    expected_revision: retried["revision"].as_str().unwrap().into(),
+                }),
+            ))
+            .unwrap();
+            assert!(invalid_run["error"].as_str().unwrap().contains("Run ID"));
             let stale: Value =
                 serde_json::from_str(&server.update_task_item(Parameters(UpdateTaskItemParams {
                     task_path: task_path.clone(),
@@ -3438,11 +3527,11 @@ pub mod mcp {
                 &server.delete_task_item(Parameters(DeleteTaskItemParams {
                     task_path: task_path.clone(),
                     section_id: section_id.clone(),
-                    item_id: updated["sections"][0]["items"][1]["id"]
+                    item_id: retried["sections"][0]["items"][1]["id"]
                         .as_str()
                         .unwrap()
                         .into(),
-                    expected_revision: updated["revision"].as_str().unwrap().into(),
+                    expected_revision: retried["revision"].as_str().unwrap().into(),
                 })),
             )
             .unwrap();

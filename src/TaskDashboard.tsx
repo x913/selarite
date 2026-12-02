@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import PopoverSelect from "./PopoverSelect";
 import { openTaskCommit } from "./desktop";
+import { TaskRunDetails, TaskRunUsage } from "./TaskRunUsage";
 import "./task-dashboard.css";
 
 export const statusOrder = ["discussion", "planned", "active", "done"] as const;
@@ -30,6 +31,12 @@ export type TaskStatus = typeof statusOrder[number];
 export const priorityOrder = ["low", "normal", "high"] as const;
 export type TaskPriority = typeof priorityOrder[number];
 export type TaskCommit = { url: string; message?: string };
+export type TaskRun = {
+  runId: string;
+  model?: string | null;
+  durationSeconds?: number | null;
+  totalTokens?: number | null;
+};
 export type TaskItem = {
   id: string;
   /** Stable public display code (for example P1-001); id remains the storage key. */
@@ -41,6 +48,7 @@ export type TaskItem = {
   prerequisites: string[];
   aliases?: string[];
   commits?: TaskCommit[];
+  runs?: TaskRun[] | null;
 };
 export type TaskSection = { id: string; code?: string; title: string; items: TaskItem[] };
 export type TaskDocument = {
@@ -1105,18 +1113,10 @@ export function TaskDocumentDashboard(
       header: labels.item,
       width: proportional(4, { minWidth: 170 }),
       renderCell: (item: TaskItem) => (
-        <button
-          className="task-item-main"
-          type="button"
-          data-task-id={item.id}
-          title={item.title}
-          onClick={() => {
-            const owner = ownerByItemId.get(item.id);
-            if (owner) openEditor(owner.section, owner.item);
-          }}
-        >
-          <strong>{item.title}</strong>
-        </button>
+        <div className="task-item-main">
+          <button type="button" data-task-id={item.id} title={item.title} onClick={() => { const owner = ownerByItemId.get(item.id); if (owner) openEditor(owner.section, owner.item); }}><strong>{item.title}</strong></button>
+          <TaskRunDetails item={item} locale={locale} />
+        </div>
       ),
     },
     {
@@ -1413,6 +1413,7 @@ export function TaskDocumentDashboard(
                     onClick={() => openEditor(section, null)}
                   />
                 </div>
+                <TaskRunUsage items={section.items} locale={locale} className="task-section-run-totals" />
                 {sectionProgress.total > 0 && (
                   <span className="task-progress" title={labels.progress}>
                     {`${sectionProgress.done}/${sectionProgress.total}`}

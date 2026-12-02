@@ -17,7 +17,7 @@ The project is in early development. The application version in the project conf
 
 ## Current limitations
 
-- MCP write access covers flashcards, task fields, and task sections. Note content is read-only.
+- MCP write access covers flashcards, task fields, task sections, and model-run telemetry on task items. Note content is read-only.
 - Creating cards directly from the built-in note chat and reviewing all cards in the library are not implemented.
 - The Git panel does not create commits or push changes. Use Git outside the application for these operations.
 - The browser-only Vite preview is not a full desktop application: library access and other native operations require Tauri.
@@ -55,6 +55,7 @@ A Selarite library is a folder with a `.localnotes` marker and a Git repository.
 The `.selarite` directory contains library data such as templates, tags, flashcards, and the task code ledger `.selarite/task-codes.json`; this ledger is tracked by Git alongside Markdown. Folder task prefixes are stored in `.selarite-task-prefix` marker files, also tracked by Git. Flashcards are stored by stable note ID under `.selarite/flashcards` and are tracked by Git. Its `index.json` is a derived index and is excluded from Git. A note's saved chat is stored alongside it in a `.chat.json` file. Recent library and LLM settings are stored in application preferences, outside the library.
 
 Task documents are ordinary Markdown files anywhere in the library. Their TOML frontmatter has an explicit task discriminator, title, ordered sections, and section items with stable local IDs, user-facing codes such as `P1-001` (at least three serial digits; `P1-1000` is not truncated), priorities (`low`, `normal`, or `high`), statuses, tags, prerequisites, and optional `commits` entries (`url` plus optional `message`). A folder may set a project prefix; project codes then use the complete form `RC32-001` (prefix `RC`, section `32`, item `001`). Commits are ordered newest first. Existing five-digit codes such as `P1-00001` remain valid in Markdown and as pasted references, and are exposed canonically as `P1-001`. Explicit historic aliases (including old source-section IDs) remain searchable. Codes are retained across deletion and receive a new section-local serial when an item moves; old documents receive codes, the default `normal` priority, and an empty commits list compatibly on their first mutation. The document body and unknown frontmatter survive task mutations. Legacy files under `.selarite/tasks` are not included in the task-document API.
+Task items may also contain `runs`, keyed by a stable `runId`. Each run stores an optional model, cumulative duration in seconds, and total tokens attributed to that run.
 
 ## MCP connection
 
@@ -76,7 +77,23 @@ Task MCP tools are document-scoped for mutations, with library-wide code lookup:
 - `create_task_item({ task_path, section_id, title, status?, priority?, tags?, prerequisites?, expected_revision })` creates an item. Section and prerequisite references accept opaque IDs or user-facing codes.
 - `update_task_item({ task_path, section_id, item_id, expected_revision, title?, status?, priority?, tags?, prerequisites? })` applies a partial item update; section/item and prerequisite references accept opaque IDs or user-facing codes, and omitted fields are preserved.
 - `attach_task_commit({ task_path, section_id, item_id, url, message?, expected_revision })` attaches a repository commit link and returns the complete document with its new revision. URLs must be HTTP(S), contain no credentials, and identify a commit using `/commit/<id>`, `/commits/<id>`, or `/-/commit/<id>`; query parameters and fragments such as `?diff=split#diff` are preserved. This covers GitHub, GitLab, Bitbucket, and compatible self-hosted repository URLs. Commit identifiers are hexadecimal short/full IDs from 7 to 64 characters; a branch name such as `main` is rejected. Duplicate URLs are deduplicated and moved to the front.
+- `record_task_run({ task_path, section_id, item_id, run_id, model?, duration_seconds?, total_tokens?, expected_revision })` records telemetry for one model run. `duration_seconds` is cumulative for that run and `total_tokens` is the total attributed to it; omit unavailable values. Retrying the same `run_id` updates the record, and omitted fields preserve values already stored for that run.
 - `delete_task_item({ task_path, section_id, item_id, expected_revision })` and `delete_task_section({ task_path, section_id, expected_revision })` remove document content and return the new document.
+
+For example, after `read_task` returns a current revision, record a run on item `RC1-001` like this:
+
+```json
+{
+  "task_path": "Plans/Roadmap.md",
+  "section_id": "RC1",
+  "item_id": "RC1-001",
+  "run_id": "run-2026-12-02-01",
+  "model": "gpt-5",
+  "duration_seconds": 42,
+  "total_tokens": 18320,
+  "expected_revision": "<revision from read_task>"
+}
+```
 
 When work is committed outside Selarite, use the task code in the subject, for example `RC32-001 <description>`. Selarite links existing commits but does not create commits or push them.
 
