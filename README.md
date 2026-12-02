@@ -54,7 +54,7 @@ A Selarite library is a folder with a `.localnotes` marker and a Git repository.
 
 The `.selarite` directory contains library data such as templates, tags, and flashcards. Flashcards are stored by stable note ID under `.selarite/flashcards` and are tracked by Git. Its `index.json` is a derived index and is excluded from Git. A note's saved chat is stored alongside it in a `.chat.json` file. Recent library and LLM settings are stored in application preferences, outside the library.
 
-Task documents are ordinary Markdown files anywhere in the library. Their TOML frontmatter has an explicit task discriminator, title, ordered sections, and section items with stable local IDs, statuses, tags, and prerequisites. The document body and unknown frontmatter survive task mutations. Legacy files under `.selarite/tasks` are not included in the task-document API.
+Task documents are ordinary Markdown files anywhere in the library. Their TOML frontmatter has an explicit task discriminator, title, ordered sections, and section items with stable local IDs, user-facing codes such as `P1-00001`, priorities (`low`, `normal`, or `high`), statuses, tags, and prerequisites. Codes are retained across deletion and receive a new section-local serial when an item moves; old documents receive codes and the default `normal` priority compatibly on their first mutation. The document body and unknown frontmatter survive task mutations. Legacy files under `.selarite/tasks` are not included in the task-document API.
 
 ## MCP connection
 
@@ -70,10 +70,10 @@ Task MCP tools are document-scoped:
 
 - `list_tasks` returns task-document paths, titles, revisions, and counts.
 - `create_task({ parent_path, title })` creates a task document in an existing folder; use an empty `parent_path` for the library root.
-- `read_task({ task_path })` returns the complete document, including sections, item IDs, fields, body, and revision.
+- `read_task({ task_path })` returns the complete document, including sections, item IDs, user-facing item codes, priorities, fields, body, and revision.
 - `add_task_section({ task_path, title, expected_revision })` adds an ordered section.
-- `create_task_item({ task_path, section_id, title, status?, tags?, prerequisites?, expected_revision })` creates an item.
-- `update_task_item({ task_path, section_id, item_id, expected_revision, title?, status?, tags?, prerequisites? })` applies a partial item update; omitted fields are preserved.
+- `create_task_item({ task_path, section_id, title, status?, priority?, tags?, prerequisites?, expected_revision })` creates an item. Section and prerequisite references accept opaque IDs or user-facing codes.
+- `update_task_item({ task_path, section_id, item_id, expected_revision, title?, status?, priority?, tags?, prerequisites? })` applies a partial item update; section/item and prerequisite references accept opaque IDs or user-facing codes, and omitted fields are preserved.
 - `delete_task_item({ task_path, section_id, item_id, expected_revision })` and `delete_task_section({ task_path, section_id, expected_revision })` remove document content and return the new document.
 
 Every mutation requires the latest revision returned by `read_task` or the preceding mutation. A revision conflict means another edit was saved; read the document again before retrying. Task MCP tools do not edit note text or the legacy task directory.

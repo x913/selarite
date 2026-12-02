@@ -56,7 +56,6 @@ button { font: inherit; }
 .recent-notes > .section-toggle { padding: 0 5px 5px; color: #89918e; font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
 .recent-notes > button:not(.section-toggle) { display: flex; align-items: center; gap: 6px; min-height: 27px; width: 100%; border: 0; border-radius: 5px; padding: 0 5px; background: transparent; color: #53605a; font-size: 12px; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .recent-notes > button:not(.section-toggle):hover { background: #eff3f0; }
-.library-settings { display: flex; margin-top: auto; padding-top: 12px; border-top: 1px solid #e4e8e5; }
 .document-area { flex: 1; min-width: 0; min-height: 0; background: #fff; display: flex; overflow: hidden; }
 .document-area.split.vertical { flex-direction: row; }
 .document-area.split.horizontal { flex-direction: column; }

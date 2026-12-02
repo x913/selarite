@@ -63,6 +63,10 @@ fn default_task_status() -> String {
     "planned".to_owned()
 }
 
+fn default_task_priority() -> String {
+    "normal".to_owned()
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskItem {
@@ -75,6 +79,12 @@ pub struct TaskItem {
     pub tags: Vec<String>,
     #[serde(default)]
     pub prerequisites: Vec<String>,
+    /// Stable user-visible reference. Existing documents without this field
+    /// receive one on their next mutation; it is retained across deletes.
+    #[serde(default)]
+    pub code: String,
+    #[serde(default = "default_task_priority")]
+    pub priority: String,
 }
 
 impl Default for TaskItem {
@@ -85,6 +95,8 @@ impl Default for TaskItem {
             status: default_task_status(),
             tags: Vec::new(),
             prerequisites: Vec::new(),
+            code: String::new(),
+            priority: default_task_priority(),
         }
     }
 }
@@ -94,6 +106,8 @@ impl Default for TaskItem {
 pub struct TaskSection {
     #[serde(default)]
     pub id: String,
+    #[serde(default)]
+    pub code: String,
     pub title: String,
     #[serde(default)]
     pub items: Vec<TaskItem>,
@@ -257,6 +271,13 @@ fn normalize_task_item(item: &mut TaskItem) -> Result<(), String> {
     if item.status.is_empty() {
         return Err("Choose an item status.".into());
     }
+    item.priority = item.priority.trim().to_ascii_lowercase();
+    if item.priority.is_empty() {
+        item.priority = default_task_priority();
+    }
+    if !matches!(item.priority.as_str(), "low" | "normal" | "high") {
+        return Err(format!("Unknown task item priority: {}", item.priority));
+    }
     let mut seen = HashSet::new();
     item.tags = item
         .tags
@@ -377,9 +398,75 @@ fn normalize_task_document(header: &mut TaskFileHeader, generate_ids: bool) -> R
     Ok(())
 }
 
+fn section_number(section: &TaskSection, fallback: usize) -> usize {
+    section
+        .code
+        .strip_prefix('P')
+        .and_then(|value| value.parse::<usize>().ok())
+        .or_else(|| {
+            section
+                .id
+                .strip_prefix('S')
+                .and_then(|value| value.parse::<usize>().ok())
+        })
+        .filter(|number| *number > 0)
+        .unwrap_or(fallback + 1)
+}
+
+fn assign_missing_codes(header: &mut TaskFileHeader) {
+    let mut section_numbers = HashSet::new();
+    let mut next_section = 1usize;
+    for (index, section) in header.sections.iter_mut().enumerate() {
+        let candidate = section_number(section, index);
+        let number = if section_numbers.insert(candidate) {
+            candidate
+        } else {
+            while section_numbers.contains(&next_section) {
+                next_section = next_section.checked_add(1).unwrap_or(1);
+            }
+            section_numbers.insert(next_section);
+            next_section
+        };
+        section.code = format!("P{number}");
+        next_section = next_section.max(number.saturating_add(1));
+    }
+    for section in &mut header.sections {
+        let prefix = format!("{}-", section.code);
+        let mut used = HashSet::new();
+        for item in &mut section.items {
+            let valid = item
+                .code
+                .strip_prefix(&prefix)
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|serial| *serial > 0 && used.insert(*serial))
+                .is_some();
+            if !valid {
+                item.code.clear();
+            }
+        }
+        let mut next = used
+            .iter()
+            .copied()
+            .max()
+            .and_then(|value| value.checked_add(1))
+            .unwrap_or(1);
+        for item in &mut section.items {
+            if item.code.is_empty() {
+                while used.contains(&next) {
+                    next = next.checked_add(1).unwrap_or(1);
+                }
+                item.code = format!("{prefix}{next:05}");
+                used.insert(next);
+                next = next.checked_add(1).unwrap_or(1);
+            }
+        }
+    }
+}
+
 fn task_document_from_source(relative: &Path, source: &str) -> Result<TaskDocument, String> {
     let (mut header, body) = task_body_and_header(source)?;
     normalize_task_document(&mut header, false)?;
+    assign_missing_codes(&mut header);
     Ok(TaskDocument {
         path: relative.to_string_lossy().into_owned(),
         title: header.title,
@@ -476,6 +563,59 @@ pub(super) fn get_document(root: &Path, path: &str) -> Result<TaskDocument, Stri
     Ok(load_task_document(root, path)?.1)
 }
 
+pub(super) fn resolve_section_reference(
+    document: &TaskDocument,
+    reference: &str,
+) -> Result<String, String> {
+    if let Some(section) = document
+        .sections
+        .iter()
+        .find(|section| section.id == reference)
+    {
+        return Ok(section.id.clone());
+    }
+    if let Some(index) = reference
+        .strip_prefix('P')
+        .and_then(|value| value.parse::<usize>().ok())
+    {
+        if let Some(section) =
+            document
+                .sections
+                .iter()
+                .enumerate()
+                .find_map(|(position, section)| {
+                    (section_number(section, position) == index).then_some(section)
+                })
+        {
+            return Ok(section.id.clone());
+        }
+    }
+    Err(format!("Unknown task section: {reference}"))
+}
+
+pub(super) fn resolve_item_reference(
+    document: &TaskDocument,
+    reference: &str,
+) -> Result<String, String> {
+    document
+        .sections
+        .iter()
+        .flat_map(|section| section.items.iter())
+        .find(|item| item.id == reference || item.code.eq_ignore_ascii_case(reference))
+        .map(|item| item.id.clone())
+        .ok_or_else(|| format!("Unknown task item: {reference}"))
+}
+
+pub(super) fn resolve_item_references(
+    document: &TaskDocument,
+    references: Vec<String>,
+) -> Result<Vec<String>, String> {
+    references
+        .into_iter()
+        .map(|reference| resolve_item_reference(document, &reference))
+        .collect()
+}
+
 pub(super) fn create_document(
     root: &Path,
     parent_path: &str,
@@ -541,9 +681,13 @@ where
     }
     let (mut header, body) = task_body_and_header(&source)?;
     let mut body = body.to_owned();
+    // Materialize compatibility codes before mutation so deleting or editing
+    // an old document never silently renumbers surviving items.
+    assign_missing_codes(&mut header);
     mutate(&mut header, &mut body)?;
     header.kind = TASK_KIND.to_owned();
     normalize_task_document(&mut header, true)?;
+    assign_missing_codes(&mut header);
     let rendered = render_task_document(&header, &body)?;
     write_atomic(&file, &rendered)?;
     let relative = Path::new(path);
@@ -563,6 +707,7 @@ pub(super) fn add_section(
     update_document(root, path, expected_revision, move |header, _| {
         header.sections.push(TaskSection {
             id: String::new(),
+            code: String::new(),
             title,
             items: Vec::new(),
         });
@@ -586,7 +731,25 @@ pub(super) fn save_item(
             .ok_or("This task section no longer exists.")?;
         if item.id.is_empty() {
             item.id = String::new();
+            item.code.clear();
         } else {
+            let old_section = header
+                .sections
+                .iter()
+                .find(|section| section.items.iter().any(|existing| existing.id == item.id))
+                .map(|section| section.id.as_str());
+            if old_section != Some(section_id) {
+                // A move gets a fresh serial in the destination section.
+                item.code.clear();
+            } else {
+                item.code = header
+                    .sections
+                    .iter()
+                    .flat_map(|section| section.items.iter())
+                    .find(|existing| existing.id == item.id)
+                    .map(|existing| existing.code.clone())
+                    .unwrap_or_default();
+            }
             // Saving an existing item may move it between sections. Remove the
             // old occurrence before inserting the edited value in its target.
             for section in &mut header.sections {
@@ -906,6 +1069,76 @@ mod tests {
         )
         .unwrap();
         assert_eq!(earlier_item.sections[0].items[0].id, "I02");
+    }
+
+    #[test]
+    fn codes_priorities_and_move_keep_dependencies_compatible() {
+        let lib = Library::new();
+        let created = create_document(&lib.0, "", "Roadmap").unwrap();
+        let first = add_section(&lib.0, &created.path, "First", Some(&created.revision)).unwrap();
+        let second = add_section(&lib.0, &first.path, "Second", Some(&first.revision)).unwrap();
+        let first_id = second.sections[0].id.clone();
+        let second_id = second.sections[1].id.clone();
+        let with_item = save_item(
+            &lib.0,
+            &second.path,
+            &first_id,
+            TaskItem {
+                title: "Blocker".into(),
+                priority: "high".into(),
+                ..Default::default()
+            },
+            Some(&second.revision),
+        )
+        .unwrap();
+        let blocker = &with_item.sections[0].items[0];
+        assert_eq!(blocker.code, "P1-00001");
+        assert_eq!(blocker.priority, "high");
+        let dependent = save_item(
+            &lib.0,
+            &with_item.path,
+            &second_id,
+            TaskItem {
+                title: "Dependent".into(),
+                prerequisites: vec![blocker.id.clone()],
+                ..Default::default()
+            },
+            Some(&with_item.revision),
+        )
+        .unwrap();
+        let blocker = dependent.sections[0].items[0].clone();
+        let moved = save_item(
+            &lib.0,
+            &with_item.path,
+            &second_id,
+            TaskItem {
+                id: blocker.id.clone(),
+                title: blocker.title.clone(),
+                status: blocker.status.clone(),
+                tags: blocker.tags.clone(),
+                prerequisites: Vec::new(),
+                code: String::new(),
+                priority: blocker.priority.clone(),
+            },
+            Some(&dependent.revision),
+        )
+        .unwrap();
+        assert_eq!(moved.sections[1].items[1].code, "P2-00002");
+        assert_eq!(moved.sections[1].items[0].prerequisites, vec![blocker.id]);
+
+        let legacy = lib.0.join("Legacy.md");
+        fs::write(&legacy, "+++\nkind = 'task'\ntitle = 'Legacy'\n[[sections]]\nid = 'S01'\ntitle = 'First'\n[[sections.items]]\nid = 'I01'\ntitle = 'One'\n[[sections.items]]\nid = 'I02'\ntitle = 'Two'\n+++\n# body\n").unwrap();
+        let legacy_doc = get_document(&lib.0, "Legacy.md").unwrap();
+        assert_eq!(legacy_doc.sections[0].items[1].code, "P1-00002");
+        let after_delete = delete_item(
+            &lib.0,
+            "Legacy.md",
+            "S01",
+            "I01",
+            Some(&legacy_doc.revision),
+        )
+        .unwrap();
+        assert_eq!(after_delete.sections[0].items[0].code, "P1-00002");
     }
 
     #[test]

@@ -22,16 +22,20 @@ const initialSections: TaskSection[] = [
     title: "Базовые механики",
     items: [
       {
-        id: "P0-01",
+        id: "mechanics-1",
+        code: "P1-00001",
         title: "Реализовать диалоги NPC",
         status: "done",
+        priority: "normal",
         tags: ["диалоги", "npc"],
         prerequisites: [],
       },
       {
-        id: "P0-02",
+        id: "mechanics-2",
+        code: "P1-00002",
         title: "Реализовать работу NPC",
         status: "active",
+        priority: "high",
         tags: ["npc", "npcwork"],
         prerequisites: [],
       },
@@ -39,56 +43,98 @@ const initialSections: TaskSection[] = [
   },
   {
     id: "city",
+    code: "P2",
     title: "Жизнь города",
     items: [
       {
-        id: "P1-01",
+        id: "city-1",
+        code: "P2-00001",
         title: "Посещение магазина NPC",
         status: "done",
+        priority: "low",
         tags: ["npc", "магазин"],
-        prerequisites: ["P0-01"],
+        prerequisites: ["mechanics-1"],
       },
       {
-        id: "P1-02",
+        id: "city-2",
+        code: "P2-00002",
         title: "Причины пропуска работы",
         status: "discussion",
+        priority: "normal",
         tags: ["npcwork"],
-        prerequisites: ["P0-02"],
+        prerequisites: ["mechanics-2"],
       },
     ],
   },
 ];
+
+const nextItemNumber = (section: TaskSection) => section.items.reduce((highest, item) => {
+  const value = Number(item.code.match(/-(\d+)$/)?.[1] ?? 0);
+  return Number.isFinite(value) ? Math.max(highest, value) : highest;
+}, 0) + 1;
+
+const stableId = (prefix: string, existing: Set<string>) => {
+  let id = globalThis.crypto?.randomUUID?.() ?? `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  while (existing.has(id)) id = `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return id;
+};
 
 function Preview() {
   const [sections, setSections] = useState(initialSections);
   const [revision, setRevision] = useState("1");
 
   const bump = () => setRevision((value) => String(Number(value) + 1));
-  const saveItem = async (sectionId: string, item: TaskItem) => {
-    setSections((current) =>
-      current.map((section) => {
-        if (section.id !== sectionId) return section;
-        const exists = section.items.some((value) => value.id === item.id);
-        return {
-          ...section,
-          items: exists
-            ? section.items.map((value) => value.id === item.id ? item : value)
-            : [...section.items, {
-              ...item,
-              id: `${section.id}-${section.items.length + 1}`,
-            }],
-        };
-      })
-    );
+  const saveItem = async (
+    sectionId: string,
+    item: TaskItem,
+    _original: TaskItem | null,
+    _expectedRevision: string,
+  ) => {
+    setSections((current) => {
+      const sectionIndex = current.findIndex((section) => section.id === sectionId);
+      if (sectionIndex < 0) return current;
+      const section = current[sectionIndex];
+      const existing = section.items.find((value) => value.id === item.id);
+      if (existing) {
+        return current.map((value) => value.id !== sectionId ? value : {
+          ...value,
+          items: value.items.map((candidate) => candidate.id === item.id
+            ? { ...candidate, ...item, id: candidate.id, code: item.code || candidate.code }
+            : candidate),
+        });
+      }
+      const existingIds = new Set(current.flatMap((value) => value.items.map((candidate) => candidate.id)));
+      const code = item.code || `${section.code ?? `P${sectionIndex + 1}`}-${String(nextItemNumber(section)).padStart(5, "0")}`;
+      const created = { ...item, id: stableId(section.id, existingIds), code };
+      return current.map((value, index) => index !== sectionIndex ? value : {
+        ...value,
+        items: [...value.items, created],
+      });
+    });
     bump();
   };
   const moveItem = async (
     fromSectionId: string,
     toSectionId: string,
     item: TaskItem,
+    _expectedRevision: string,
   ) => {
-    setSections((current) =>
-      current.map((section) => {
+    setSections((current) => {
+      const source = current.find((section) => section.id === fromSectionId)?.items.find((value) => value.id === item.id);
+      const targetIndex = current.findIndex((section) => section.id === toSectionId);
+      const target = targetIndex >= 0 ? current[targetIndex] : undefined;
+      const movedItem = source
+        ? {
+          ...source,
+          ...item,
+          id: source.id,
+          code: target
+            ? `${target.code ?? `P${targetIndex + 1}`}-${String(nextItemNumber(target)).padStart(5, "0")}`
+            : item.code || source.code,
+          prerequisites: item.prerequisites ?? source.prerequisites,
+        }
+        : item;
+      return current.map((section) => {
         if (section.id === fromSectionId) {
           return {
             ...section,
@@ -97,29 +143,37 @@ function Preview() {
         }
         if (
           section.id === toSectionId &&
-          !section.items.some((value) => value.id === item.id)
+          !section.items.some((value) => value.id === movedItem.id)
         ) {
-          return { ...section, items: [...section.items, item] };
+          return { ...section, items: [...section.items, movedItem] };
         }
         return section;
-      })
-    );
+      });
+    });
     bump();
   };
-  const addSection = async (title: string) => {
-    setSections((current) => [
-      ...current,
-      { id: `section-${current.length + 1}`, title, items: [] },
-    ]);
+  const addSection = async (title: string, _expectedRevision: string) => {
+    setSections((current) => {
+      const existingIds = new Set(current.map((section) => section.id));
+      const existingCodes = new Set(current.map((section, index) => section.code ?? `P${index + 1}`));
+      let number = current.length + 1;
+      while (existingCodes.has(`P${number}`)) number += 1;
+      return [...current, {
+        id: stableId("section", existingIds),
+        code: `P${number}`,
+        title,
+        items: [],
+      }];
+    });
     bump();
   };
-  const deleteSection = async (section: TaskSection) => {
+  const deleteSection = async (section: TaskSection, _expectedRevision: string) => {
     setSections((current) =>
       current.filter((value) => value.id !== section.id)
     );
     bump();
   };
-  const deleteItem = async (section: TaskSection, item: TaskItem) => {
+  const deleteItem = async (section: TaskSection, item: TaskItem, _expectedRevision: string) => {
     setSections((current) =>
       current.map((value) =>
         value.id === section.id

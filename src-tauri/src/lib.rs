@@ -2830,9 +2830,12 @@ pub mod mcp {
         pub status: Option<String>,
         #[serde(default)]
         pub tags: Vec<String>,
-        /// Local item IDs returned by read_task.
+        /// Item codes (for example P1-00001) or opaque item IDs returned by read_task.
         #[serde(default)]
         pub prerequisites: Vec<String>,
+        /// One of low, normal, or high. Defaults to normal.
+        #[serde(default)]
+        pub priority: Option<String>,
         pub expected_revision: String,
     }
 
@@ -2848,6 +2851,8 @@ pub mod mcp {
         pub status: Option<String>,
         pub tags: Option<Vec<String>>,
         pub prerequisites: Option<Vec<String>>,
+        /// Omit to preserve the current priority.
+        pub priority: Option<String>,
     }
 
     #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -2927,7 +2932,7 @@ pub mod mcp {
         }
 
         #[tool(
-            description = "Read one task document by library-relative path, including its title, body, ordered sections, local item IDs, statuses, tags, prerequisites, and current revision."
+            description = "Read one task document by library-relative path, including its title, body, ordered sections, stable item IDs, user-facing item codes, statuses, priorities, tags, prerequisites, and current revision."
         )]
         fn read_task(&self, Parameters(params): Parameters<TaskPathParams>) -> String {
             Self::tool_result(tasks::get_document(&self.library_root, &params.task_path))
@@ -2949,35 +2954,45 @@ pub mod mcp {
         }
 
         #[tool(
-            description = "Create an item in one task document section. Returns the assigned local item ID, all document sections, and the new revision."
+            description = "Create an item in one task document section. section_id accepts its opaque ID or P1-style section code; prerequisites accept opaque IDs or user-facing item codes. Returns the assigned stable ID and code, all document sections, and the new revision."
         )]
         fn create_task_item(&self, Parameters(params): Parameters<CreateTaskItemParams>) -> String {
-            Self::tool_result(tasks::save_item(
-                &self.library_root,
-                &params.task_path,
-                &params.section_id,
-                tasks::TaskItem {
-                    id: String::new(),
-                    title: params.title,
-                    status: params.status.unwrap_or_else(|| "planned".to_owned()),
-                    tags: params.tags,
-                    prerequisites: params.prerequisites,
-                },
-                Some(&params.expected_revision),
-            ))
+            Self::tool_result((|| {
+                let document = tasks::get_document(&self.library_root, &params.task_path)?;
+                let section_id = tasks::resolve_section_reference(&document, &params.section_id)?;
+                let prerequisites =
+                    tasks::resolve_item_references(&document, params.prerequisites)?;
+                tasks::save_item(
+                    &self.library_root,
+                    &params.task_path,
+                    &section_id,
+                    tasks::TaskItem {
+                        id: String::new(),
+                        title: params.title,
+                        status: params.status.unwrap_or_else(|| "planned".to_owned()),
+                        tags: params.tags,
+                        prerequisites,
+                        code: String::new(),
+                        priority: params.priority.unwrap_or_else(|| "normal".to_owned()),
+                    },
+                    Some(&params.expected_revision),
+                )
+            })())
         }
 
         #[tool(
-            description = "Partially update one task item. Omitted title, tags, and prerequisites are preserved; a status-only patch cannot erase them. Returns the complete document and new revision."
+            description = "Partially update one task item. section_id and item_id accept opaque IDs or user-facing codes. Omitted title, tags, prerequisites, and priority are preserved; a status-only patch cannot erase them. Returns the complete document and new revision."
         )]
         fn update_task_item(&self, Parameters(params): Parameters<UpdateTaskItemParams>) -> String {
             Self::tool_result((|| {
                 let document = tasks::get_document(&self.library_root, &params.task_path)?;
+                let section_id = tasks::resolve_section_reference(&document, &params.section_id)?;
+                let item_id = tasks::resolve_item_reference(&document, &params.item_id)?;
                 let existing = document
                     .sections
                     .iter()
-                    .find(|section| section.id == params.section_id)
-                    .and_then(|section| section.items.iter().find(|item| item.id == params.item_id))
+                    .find(|section| section.id == section_id)
+                    .and_then(|section| section.items.iter().find(|item| item.id == item_id))
                     .cloned()
                     .ok_or_else(|| format!("Unknown task item: {}", params.item_id))?;
                 let item = tasks::TaskItem {
@@ -2985,12 +3000,17 @@ pub mod mcp {
                     title: params.title.unwrap_or(existing.title),
                     status: params.status.unwrap_or(existing.status),
                     tags: params.tags.unwrap_or(existing.tags),
-                    prerequisites: params.prerequisites.unwrap_or(existing.prerequisites),
+                    prerequisites: match params.prerequisites {
+                        Some(values) => tasks::resolve_item_references(&document, values)?,
+                        None => existing.prerequisites,
+                    },
+                    code: String::new(),
+                    priority: params.priority.unwrap_or(existing.priority),
                 };
                 tasks::save_item(
                     &self.library_root,
                     &params.task_path,
-                    &params.section_id,
+                    &section_id,
                     item,
                     Some(&params.expected_revision),
                 )
@@ -2998,16 +3018,21 @@ pub mod mcp {
         }
 
         #[tool(
-            description = "Delete one item from one task document section, removing its prerequisite links inside that document. expected_revision is required."
+            description = "Delete one item from one task document section, accepting opaque IDs or user-facing codes and removing its prerequisite links inside that document. expected_revision is required."
         )]
         fn delete_task_item(&self, Parameters(params): Parameters<DeleteTaskItemParams>) -> String {
-            Self::tool_result(tasks::delete_item(
-                &self.library_root,
-                &params.task_path,
-                &params.section_id,
-                &params.item_id,
-                Some(&params.expected_revision),
-            ))
+            Self::tool_result((|| {
+                let document = tasks::get_document(&self.library_root, &params.task_path)?;
+                let section_id = tasks::resolve_section_reference(&document, &params.section_id)?;
+                let item_id = tasks::resolve_item_reference(&document, &params.item_id)?;
+                tasks::delete_item(
+                    &self.library_root,
+                    &params.task_path,
+                    &section_id,
+                    &item_id,
+                    Some(&params.expected_revision),
+                )
+            })())
         }
 
         #[tool(
@@ -3237,6 +3262,7 @@ pub mod mcp {
                     status: None,
                     tags: vec!["simulation".into()],
                     prerequisites: Vec::new(),
+                    priority: None,
                     expected_revision: section["revision"].as_str().unwrap().into(),
                 })))
                 .unwrap();
@@ -3252,6 +3278,7 @@ pub mod mcp {
                     status: None,
                     tags: vec!["simulation".into()],
                     prerequisites: vec![first_id],
+                    priority: None,
                     expected_revision: first["revision"].as_str().unwrap().into(),
                 })))
                 .unwrap();
@@ -3269,6 +3296,7 @@ pub mod mcp {
                     status: Some("done".into()),
                     tags: None,
                     prerequisites: None,
+                    priority: None,
                 })))
                 .unwrap();
             assert_eq!(updated["sections"][0]["items"][1]["status"], "done");
@@ -3293,6 +3321,7 @@ pub mod mcp {
                     status: Some("active".into()),
                     tags: None,
                     prerequisites: None,
+                    priority: None,
                 })))
                 .unwrap();
             assert!(stale["error"].is_string());

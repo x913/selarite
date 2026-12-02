@@ -161,20 +161,12 @@ export default function TaskWorkspace(
     ) => {
       if (!target) throw new Error("Open a task document first.");
       const version = requestRef.current;
-      const removed = await invoke<TaskDocument>("delete_task_item", {
-        path,
-        documentPath: target,
-        sectionId: fromSectionId,
-        itemId: item.id,
-        expectedRevision,
-      });
-      if (keyRef.current !== key || requestRef.current !== version) return;
       const saved = await invoke<TaskDocument>("save_task_item", {
         path,
         documentPath: target,
         sectionId: toSectionId,
         item,
-        expectedRevision: removed.revision,
+        expectedRevision,
       });
       if (keyRef.current === key && requestRef.current === version) {
         setTaskDocument(saved);

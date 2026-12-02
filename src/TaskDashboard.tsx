@@ -12,6 +12,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   Filter,
   Plus,
   Search,
@@ -23,14 +24,19 @@ import "./task-dashboard.css";
 
 export const statusOrder = ["discussion", "planned", "active", "done"] as const;
 export type TaskStatus = typeof statusOrder[number];
+export const priorityOrder = ["low", "normal", "high"] as const;
+export type TaskPriority = typeof priorityOrder[number];
 export type TaskItem = {
   id: string;
+  /** Stable public display code (for example P1-00001); id remains the storage key. */
+  code: string;
   title: string;
   status: TaskStatus;
+  priority: TaskPriority;
   tags: string[];
   prerequisites: string[];
 };
-export type TaskSection = { id: string; title: string; items: TaskItem[] };
+export type TaskSection = { id: string; code?: string; title: string; items: TaskItem[] };
 export type TaskDocument = {
   path: string;
   title: string;
@@ -47,6 +53,7 @@ export type TaskDraft = {
   title: string;
   phase: string;
   status: TaskStatus;
+  priority: TaskPriority;
   tags: string[];
   dependencies: string[];
 };
@@ -61,6 +68,8 @@ const copy = {
     items: "items",
     title: "Title",
     status: "Status",
+    priority: "Priority",
+    priorities: { low: "Low", normal: "Normal", high: "High" },
     tags: "Tags",
     dependencies: "Depends on",
     statuses: {
@@ -70,6 +79,7 @@ const copy = {
       done: "Done",
     },
     addTask: "New item",
+    copyTask: "Copy item",
     create: "Create",
     editTask: "Edit item",
     addPhase: "New section",
@@ -108,6 +118,8 @@ const copy = {
     items: "пунктов",
     title: "Название",
     status: "Статус",
+    priority: "Приоритет",
+    priorities: { low: "Низкий", normal: "Обычный", high: "Высокий" },
     tags: "Теги",
     dependencies: "Зависит от",
     statuses: {
@@ -117,6 +129,7 @@ const copy = {
       done: "Готово",
     },
     addTask: "Новый пункт",
+    copyTask: "Копировать пункт",
     create: "Создать",
     editTask: "Редактирование пункта",
     addPhase: "Новая секция",
@@ -151,6 +164,20 @@ type Labels = typeof copy.en;
 const fold = (value: string) => value.trim().normalize("NFC").toLowerCase();
 const statusOptions = (labels: Labels) =>
   statusOrder.map((value) => ({ value, label: labels.statuses[value] }));
+const priorityOptions = (labels: Labels) =>
+  priorityOrder.map((value) => ({
+    value,
+    label: labels.priorities[value],
+  }));
+const displayCode = (item: Pick<TaskItem, "id" | "code">) => item.code || item.id;
+const sectionDisplayCode = (section: TaskSection) => {
+  if (section.code) return section.code;
+  const itemCode = section.items.find((item) => item.code)?.code;
+  const prefix = itemCode?.match(/^(P\d+)/)?.[1];
+  if (prefix) return prefix;
+  const legacyNumber = section.id.match(/^S(\d+)$/i)?.[1];
+  return legacyNumber ? `P${Number(legacyNumber)}` : "";
+};
 
 function Modal(
   { title, dismiss, children, actions, error, busy, labels, onSubmit }: {
@@ -378,6 +405,7 @@ function blockedDependencies(tasks: Task[], original: Task | null) {
 
 function Editor({
   original,
+  copyMode = false,
   initial,
   tasks,
   sections,
@@ -387,6 +415,7 @@ function Editor({
   close,
 }: {
   original: Task | null;
+  copyMode?: boolean;
   initial: TaskDraft;
   tasks: Task[];
   sections: Array<{ id: string; title: string }>;
@@ -406,7 +435,7 @@ function Editor({
   const phase = draft.phase || newSection.trim();
   const choices = tasks.filter((task) =>
     task.id !== original?.id &&
-    fold(`${task.id} ${task.title}`).includes(fold(query))
+    fold(`${displayCode(task)} ${task.title}`).includes(fold(query))
   );
   const blocked = blockedDependencies(tasks, original);
   const valid = Boolean(draft.title.trim() && phase);
@@ -445,7 +474,9 @@ function Editor({
       title={confirm
         ? labels.confirm
         : original
-        ? `${labels.editTask} · ${original.id}`
+        ? `${labels.editTask} · ${displayCode(original)}`
+        : copyMode
+        ? labels.copyTask
         : labels.addTask}
       dismiss={dismiss}
       busy={busy}
@@ -502,6 +533,16 @@ function Editor({
                 options={statusOptions(labels)}
                 onChange={(value) =>
                   setDraft({ ...draft, status: value as TaskStatus })}
+              />
+            </label>
+            <label>
+              {labels.priority}
+              <PopoverSelect
+                ariaLabel={labels.priority}
+                value={draft.priority}
+                options={priorityOptions(labels)}
+                onChange={(value) =>
+                  setDraft({ ...draft, priority: value as TaskPriority })}
               />
             </label>
             <label>
@@ -564,7 +605,7 @@ function Editor({
                             : [...draft.dependencies, task.id],
                         })}
                     />
-                    <code>{task.id}</code>
+                    <code>{displayCode(task)}</code>
                     {task.title}
                   </label>
                 );
@@ -687,7 +728,7 @@ export function TaskDocumentDashboard(
   const [sort, setSort] = useState<"id" | "title" | "status">("id");
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [editor, setEditor] = useState<
-    { section: TaskSection; item: TaskItem | null; revision: string } | null
+    { section: TaskSection; item: TaskItem | null; revision: string; copyMode?: boolean } | null
   >(null);
   const [newSection, setNewSection] = useState(false);
   const [deleteSection, setDeleteSection] = useState<
@@ -700,6 +741,11 @@ export function TaskDocumentDashboard(
   const flat = sections.flatMap((section) =>
     section.items.map((item) => ({
       ...item,
+      code: item.code || (() => {
+        const prefix = sectionDisplayCode(section);
+        const number = item.id.match(/(\d+)$/)?.[1];
+        return prefix && number ? `${prefix}-${number.padStart(5, "0")}` : item.id;
+      })(),
       phase: section.title,
       revision: "",
       dependencies: item.prerequisites,
@@ -717,17 +763,22 @@ export function TaskDocumentDashboard(
     terms.every((term) =>
       fold(
         [
+          displayCode(item),
           item.id,
           item.title,
           item.phase,
           labels.statuses[item.status],
           ...item.tags,
           ...item.dependencies,
+          ...item.dependencies.map((id) => {
+            const prerequisite = flat.find((candidate) => candidate.id === id);
+            return prerequisite ? displayCode(prerequisite) : id;
+          }),
         ].join(" "),
       ).includes(term)
     );
-  const openEditor = (section: TaskSection, item: TaskItem | null) =>
-    setEditor({ section, item, revision });
+  const openEditor = (section: TaskSection, item: TaskItem | null, copyMode = false) =>
+    setEditor({ section, item, revision, copyMode });
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
@@ -760,6 +811,25 @@ export function TaskDocumentDashboard(
   return (
     <section className="task-dashboard" aria-label={labels.item}>
       <div className="task-toolbar">
+        <span className="task-add-menu">
+          <PopoverSelect
+            value=""
+            ariaLabel={labels.create}
+            actionMenu
+            trigger={<Plus size={17} />}
+            options={[{ value: "section", label: labels.addPhase }, {
+              value: "task",
+              label: labels.addTask,
+            }]}
+            onChange={(value) => {
+              if (value === "section") setNewSection(true);
+              else {
+                const section = sections[0];
+                if (section) openEditor(section, null);
+              }
+            }}
+          />
+        </span>
         <label className="task-search">
           <Search size={15} />
           <input
@@ -782,25 +852,6 @@ export function TaskDocumentDashboard(
             onChange={setFilter}
           />
         </label>
-        <span className="task-add-menu">
-          <PopoverSelect
-            value=""
-            ariaLabel={labels.create}
-            actionMenu
-            trigger={<Plus size={17} />}
-            options={[{ value: "section", label: labels.addPhase }, {
-              value: "task",
-              label: labels.addTask,
-            }]}
-            onChange={(value) => {
-              if (value === "section") setNewSection(true);
-              else {
-                const section = sections[0];
-                if (section) openEditor(section, null);
-              }
-            }}
-          />
-        </span>
         <label>
           <PopoverSelect
             ariaLabel={labels.sort}
@@ -827,7 +878,7 @@ export function TaskDocumentDashboard(
               ? a.title.localeCompare(b.title)
               : sort === "status"
               ? statusOrder.indexOf(a.status) - statusOrder.indexOf(b.status)
-              : a.id.localeCompare(b.id, undefined, { numeric: true })
+              : displayCode(a).localeCompare(displayCode(b), undefined, { numeric: true })
           );
           const done = section.items.filter((item) =>
             item.status === "done"
@@ -854,7 +905,7 @@ export function TaskDocumentDashboard(
                     {isCollapsed
                       ? <ChevronDown aria-hidden="true" size={13} />
                       : <ChevronUp aria-hidden="true" size={13} />}
-                    <span>{section.title}</span>
+                    <span>{sectionDisplayCode(section) && <code className="task-section-code">{sectionDisplayCode(section)}</code>}{section.title}</span>
                   </button>
                   <Button
                     label={labels.addTask}
@@ -927,7 +978,7 @@ export function TaskDocumentDashboard(
                               data-task-id={item.id}
                               onClick={() => openEditor(section, item)}
                             >
-                              <code>{item.id}</code>
+                              <code>{displayCode(item)}</code>
                               <strong>{item.title}</strong>
                             </button>
                           ),
@@ -940,7 +991,7 @@ export function TaskDocumentDashboard(
                             <label className={`task-status ${item.status}`}>
                               <i />
                               <PopoverSelect
-                                ariaLabel={`${labels.status} ${item.id}`}
+                                ariaLabel={`${labels.status} ${displayCode(item)}`}
                                 value={item.status}
                                 options={statusOptions(labels)}
                                 onChange={(value) => {
@@ -956,6 +1007,27 @@ export function TaskDocumentDashboard(
                                 }}
                               />
                             </label>
+                          ),
+                        },
+                        {
+                          key: "priority",
+                          header: labels.priority,
+                          width: proportional(1, { minWidth: 100 }),
+                          renderCell: (item) => (
+                            <PopoverSelect
+                              ariaLabel={`${labels.priority} ${displayCode(item)}`}
+                              value={item.priority}
+                              options={priorityOptions(labels)}
+                              onChange={(value) => {
+                                setInlineError("");
+                                void onSaveItem(
+                                  section.id,
+                                  { ...item, priority: value as TaskPriority },
+                                  item,
+                                  revision,
+                                ).catch((reason) => setInlineError(String(reason)));
+                              }}
+                            />
                           ),
                         },
                         {
@@ -1001,7 +1073,7 @@ export function TaskDocumentDashboard(
                                       }
                                     }}
                                   >
-                                    {id}
+                                    {displayCode(target)}
                                   </button>
                                 );
                               })}
@@ -1014,6 +1086,15 @@ export function TaskDocumentDashboard(
                           width: proportional(.7, { minWidth: 44 }),
                           renderCell: (item) => (
                             <span className="task-section-actions task-item-actions">
+                              <Button
+                                label={labels.copyTask}
+                                tooltip={labels.copyTask}
+                                variant="ghost"
+                                size="sm"
+                                isIconOnly
+                                icon={<Copy size={15} />}
+                                onClick={() => openEditor(section, item, true)}
+                              />
                               {onDeleteItem && (
                                 <Button
                                   label={labels.deleteTask}
@@ -1053,6 +1134,7 @@ export function TaskDocumentDashboard(
       {editor && (
         <Editor
           original={editor.item
+            && !editor.copyMode
             ? {
               ...editor.item,
               phase: editor.section.id,
@@ -1061,9 +1143,12 @@ export function TaskDocumentDashboard(
             }
             : null}
           initial={{
-            title: editor.item?.title ?? "",
+            title: editor.item
+              ? `${editor.item.title}${editor.copyMode ? " - копия" : ""}`
+              : "",
             phase: editor.section.id,
             status: editor.item?.status ?? "planned",
+            priority: editor.item?.priority ?? "normal",
             tags: editor.item?.tags ?? [],
             dependencies: editor.item?.prerequisites ?? [],
           }}
@@ -1074,11 +1159,14 @@ export function TaskDocumentDashboard(
           }))}
           catalog={catalog}
           labels={labels}
+          copyMode={Boolean(editor.copyMode)}
           save={async (draft, original) => {
             const item = {
               id: original?.id ?? "",
+              code: original?.code ?? "",
               title: draft.title,
               status: draft.status,
+              priority: draft.priority,
               tags: draft.tags,
               prerequisites: draft.dependencies,
             } satisfies TaskItem;
@@ -1097,7 +1185,7 @@ export function TaskDocumentDashboard(
               );
             }
             return onSaveItem(
-              editor.section.id,
+              target?.id ?? editor.section.id,
               item,
               original ? editor.item : null,
               editor.revision,
@@ -1127,7 +1215,7 @@ export function TaskDocumentDashboard(
       )} {deleteItem && onDeleteItem && (
         <Confirm
           labels={labels}
-          title={`${labels.deleteTaskConfirm} · ${deleteItem.item.id}`}
+          title={`${labels.deleteTaskConfirm} · ${displayCode(deleteItem.item)}`}
           message={labels.deleteTaskWarning}
           confirmLabel={labels.deleteTask}
           onConfirm={() =>
