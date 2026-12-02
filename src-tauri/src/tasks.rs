@@ -287,6 +287,16 @@ fn normalize_task_document(header: &mut TaskFileHeader, generate_ids: bool) -> R
         return Err("Enter a task document title.".into());
     }
     let mut sections = HashSet::new();
+    // Reserve IDs already present anywhere in the document before assigning
+    // IDs to blank items. Otherwise a blank item in an earlier section can be
+    // given I01 before a later section's existing I01 is inspected.
+    let mut reserved_item_ids = header
+        .sections
+        .iter()
+        .flat_map(|section| section.items.iter())
+        .filter(|item| !item.id.is_empty())
+        .map(|item| item.id.clone())
+        .collect::<HashSet<_>>();
     let mut items = HashSet::new();
     for section in &mut header.sections {
         section.title = section.title.trim().to_owned();
@@ -306,7 +316,8 @@ fn normalize_task_document(header: &mut TaskFileHeader, generate_ids: bool) -> R
         for item in &mut section.items {
             if item.id.is_empty() {
                 if generate_ids {
-                    item.id = next_local_id("I", &items);
+                    item.id = next_local_id("I", &reserved_item_ids);
+                    reserved_item_ids.insert(item.id.clone());
                 } else {
                     return Err("Task items must have local IDs.".into());
                 }
@@ -859,6 +870,42 @@ mod tests {
         assert!(fs::read_to_string(&file)
             .unwrap()
             .contains("owner = \"me\""));
+    }
+
+    #[test]
+    fn generated_item_ids_reserve_existing_ids_in_later_sections() {
+        let lib = Library::new();
+        let created = create_document(&lib.0, "", "Roadmap").unwrap();
+        let first = add_section(&lib.0, &created.path, "First", Some(&created.revision)).unwrap();
+        let first_id = first.sections[0].id.clone();
+        let second = add_section(&lib.0, &first.path, "Second", Some(&first.revision)).unwrap();
+        let second_id = second.sections[1].id.clone();
+
+        let later_item = save_item(
+            &lib.0,
+            &second.path,
+            &second_id,
+            TaskItem {
+                title: "Later item".into(),
+                ..TaskItem::default()
+            },
+            Some(&second.revision),
+        )
+        .unwrap();
+        assert_eq!(later_item.sections[1].items[0].id, "I01");
+
+        let earlier_item = save_item(
+            &lib.0,
+            &later_item.path,
+            &first_id,
+            TaskItem {
+                title: "Earlier item".into(),
+                ..TaskItem::default()
+            },
+            Some(&later_item.revision),
+        )
+        .unwrap();
+        assert_eq!(earlier_item.sections[0].items[0].id, "I02");
     }
 
     #[test]

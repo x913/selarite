@@ -51,8 +51,6 @@ button { font: inherit; }
 .tree-folder.active { background: #f1f5f2; color: #456254; font-weight: 550; }
 .tree-folder + .tree-folder-group, .tree-folder + .tree-item { margin-top: 4px; }
 .file-tree-section { min-height: 0; display: flex; flex-direction: column; gap: 5px; }
-.file-tree-heading { display: flex; align-items: center; justify-content: space-between; min-height: 30px; padding: 0 5px; color: #53605a; font-size: 13px; font-weight: 650; }
-.file-tree-actions { display: inline-flex; align-items: center; }
 .empty-tree { color: #89918e; font-size: 12px; padding: 8px; }
 .recent-notes { display: flex; flex-direction: column; gap: 3px; border-top: 1px solid #e4e8e5; padding-top: 12px; }
 .recent-notes > .section-toggle { padding: 0 5px 5px; color: #89918e; font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }

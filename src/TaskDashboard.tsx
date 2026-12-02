@@ -1,7 +1,23 @@
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { proportional, Table } from "@astryxdesign/core/Table";
-import { Check, Filter, Plus, Search, Trash2, X } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Filter,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
 import PopoverSelect from "./PopoverSelect";
 import "./task-dashboard.css";
 
@@ -54,6 +70,7 @@ const copy = {
       done: "Done",
     },
     addTask: "New item",
+    create: "Create",
     editTask: "Edit item",
     addPhase: "New section",
     noTasks: "No items yet",
@@ -100,6 +117,7 @@ const copy = {
       done: "Готово",
     },
     addTask: "Новый пункт",
+    create: "Создать",
     editTask: "Редактирование пункта",
     addPhase: "Новая секция",
     noTasks: "Пока нет пунктов",
@@ -135,7 +153,7 @@ const statusOptions = (labels: Labels) =>
   statusOrder.map((value) => ({ value, label: labels.statuses[value] }));
 
 function Modal(
-  { title, dismiss, children, actions, error, busy, labels }: {
+  { title, dismiss, children, actions, error, busy, labels, onSubmit }: {
     title: string;
     dismiss: () => void;
     children: ReactNode;
@@ -143,12 +161,14 @@ function Modal(
     error: string;
     busy: boolean;
     labels: Labels;
+    onSubmit?: (event: FormEvent<HTMLFormElement>) => void;
   },
 ) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current;
     dialog?.showModal();
+    dialog?.querySelector<HTMLElement>("[data-task-initial-focus]")?.focus();
     return () => {
       if (dialog?.open) dialog.close();
     };
@@ -174,11 +194,32 @@ function Modal(
           icon={<X size={16} />}
           onClick={dismiss}
           isDisabled={busy}
+          type="button"
         />
       </header>
-      {children}
-      {error && <p className="task-error" role="alert">{error}</p>}
-      <footer>{actions}</footer>
+      <form
+        onSubmit={onSubmit}
+        onKeyDown={(event) => {
+          if (
+            event.key !== "Enter" ||
+            event.nativeEvent.isComposing ||
+            event.nativeEvent.keyCode === 229
+          ) return;
+          const target = event.target;
+          if (
+            target instanceof HTMLTextAreaElement ||
+            target instanceof HTMLInputElement &&
+              (target.getAttribute("role") === "combobox" ||
+                target.type === "search")
+          ) {
+            event.preventDefault();
+          }
+        }}
+      >
+        {children}
+        {error && <p className="task-error" role="alert">{error}</p>}
+        <footer>{actions}</footer>
+      </form>
     </dialog>
   );
 }
@@ -257,7 +298,14 @@ function Tags(
               setSelected(0);
             }}
             onKeyDown={(event) => {
-              if (event.key === "Escape") setEntry(null);
+              if (
+                event.key === "Escape" &&
+                !event.nativeEvent.isComposing &&
+                event.nativeEvent.keyCode !== 229
+              ) {
+                event.preventDefault();
+                setEntry(null);
+              }
               if (event.key === "ArrowDown" && options.length) {
                 setSelected((value) => (value + 1) % options.length);
               }
@@ -266,9 +314,13 @@ function Tags(
                   (value - 1 + options.length) % options.length
                 );
               }
-              if (event.key === "Enter" && options[selected]) {
+              if (
+                event.key === "Enter" &&
+                !event.nativeEvent.isComposing &&
+                event.nativeEvent.keyCode !== 229
+              ) {
                 event.preventDefault();
-                add(options[selected]);
+                if (options[selected]) add(options[selected]);
               }
             }}
           />
@@ -348,6 +400,8 @@ function Editor({
   const [query, setQuery] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState("");
   const phase = draft.phase || newSection.trim();
   const choices = tasks.filter((task) =>
@@ -363,7 +417,8 @@ function Editor({
     } else close();
   };
   const performSave = async () => {
-    if (!valid || busy) return;
+    if (!valid || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
@@ -376,10 +431,14 @@ function Editor({
       close();
     } catch (reason) {
       setError(String(reason));
+      busyRef.current = false;
       setBusy(false);
       setConfirm(false);
     }
   };
+  useEffect(() => {
+    if (confirm) saveButtonRef.current?.focus();
+  }, [confirm]);
   return (
     <Modal
       labels={labels}
@@ -391,6 +450,10 @@ function Editor({
       dismiss={dismiss}
       busy={busy}
       error={error}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void performSave();
+      }}
       actions={
         <>
           {confirm && (
@@ -401,16 +464,18 @@ function Editor({
               size="sm"
               onClick={close}
               isDisabled={busy}
+              type="button"
             />
           )}
           <Button
+            ref={saveButtonRef}
             label={labels.save}
             tooltip={labels.save}
             variant="primary"
             size="sm"
             isIconOnly
             icon={<Check size={17} />}
-            onClick={() => void performSave()}
+            type="submit"
             isDisabled={!valid || busy}
           />
         </>
@@ -423,6 +488,7 @@ function Editor({
               {labels.title}
               <input
                 autoFocus
+                data-task-initial-focus
                 value={draft.title}
                 onChange={(event) =>
                   setDraft({ ...draft, title: event.target.value })}
@@ -522,7 +588,26 @@ function Confirm(
   },
 ) {
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const confirmButtonRef = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState("");
+  const performConfirm = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await onConfirm();
+      close();
+    } catch (reason) {
+      setError(String(reason));
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+  useEffect(() => {
+    confirmButtonRef.current?.focus();
+  }, []);
   return (
     <Modal
       labels={labels}
@@ -530,32 +615,21 @@ function Confirm(
       dismiss={close}
       busy={busy}
       error={error}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void performConfirm();
+      }}
       actions={
         <>
           <Button
-            label={labels.close}
-            tooltip={labels.close}
-            variant="secondary"
-            size="sm"
-            isIconOnly
-            icon={<X size={17} />}
-            onClick={close}
-            isDisabled={busy}
-          />
-          <Button
+            ref={confirmButtonRef}
             label={confirmLabel}
             tooltip={confirmLabel}
             variant="primary"
             size="sm"
             isIconOnly
             icon={<Trash2 size={17} />}
-            onClick={() => {
-              setBusy(true);
-              void onConfirm().then(close).catch((reason) => {
-                setError(String(reason));
-                setBusy(false);
-              });
-            }}
+            type="submit"
             isDisabled={busy}
           />
         </>
@@ -708,23 +782,25 @@ export function TaskDocumentDashboard(
             onChange={setFilter}
           />
         </label>
-        <PopoverSelect
-          value=""
-          ariaLabel={labels.addTask}
-          actionMenu
-          trigger={<Plus size={17} />}
-          options={[{ value: "section", label: labels.addPhase }, {
-            value: "task",
-            label: labels.addTask,
-          }]}
-          onChange={(value) => {
-            if (value === "section") setNewSection(true);
-            else {
-              const section = sections[0];
-              if (section) openEditor(section, null);
-            }
-          }}
-        />
+        <span className="task-add-menu">
+          <PopoverSelect
+            value=""
+            ariaLabel={labels.create}
+            actionMenu
+            trigger={<Plus size={17} />}
+            options={[{ value: "section", label: labels.addPhase }, {
+              value: "task",
+              label: labels.addTask,
+            }]}
+            onChange={(value) => {
+              if (value === "section") setNewSection(true);
+              else {
+                const section = sections[0];
+                if (section) openEditor(section, null);
+              }
+            }}
+          />
+        </span>
         <label>
           <PopoverSelect
             ariaLabel={labels.sort}
@@ -762,31 +838,24 @@ export function TaskDocumentDashboard(
           return (
             <section className="task-section" key={section.id}>
               <header className="task-section-heading">
-                <button
-                  className="task-section-toggle"
-                  type="button"
-                  aria-expanded={!isCollapsed}
-                  onClick={() =>
-                    setCollapsed((current) => {
-                      const next = new Set(current);
-                      if (next.has(section.id)) next.delete(section.id);
-                      else next.add(section.id);
-                      return next;
-                    })}
-                >
-                  <span>{section.title}</span>
-                  <span className="task-progress" title={labels.progress}>
-                    {planned ? `${done}/${planned}` : "—"}
-                    {planned > 0 && (
-                      <progress
-                        aria-label={labels.progress}
-                        value={done}
-                        max={planned}
-                      />
-                    )}
-                  </span>
-                </button>
-                <span className="task-section-actions">
+                <div className="task-section-leading">
+                  <button
+                    className="task-section-toggle"
+                    type="button"
+                    aria-expanded={!isCollapsed}
+                    onClick={() =>
+                      setCollapsed((current) => {
+                        const next = new Set(current);
+                        if (next.has(section.id)) next.delete(section.id);
+                        else next.add(section.id);
+                        return next;
+                      })}
+                  >
+                    {isCollapsed
+                      ? <ChevronDown aria-hidden="true" size={13} />
+                      : <ChevronUp aria-hidden="true" size={13} />}
+                    <span>{section.title}</span>
+                  </button>
                   <Button
                     label={labels.addTask}
                     tooltip={labels.addTask}
@@ -796,6 +865,18 @@ export function TaskDocumentDashboard(
                     icon={<Plus size={15} />}
                     onClick={() => openEditor(section, null)}
                   />
+                </div>
+                {planned > 0 && (
+                  <span className="task-progress" title={labels.progress}>
+                    {`${done}/${planned}`}
+                    <progress
+                      aria-label={labels.progress}
+                      value={done}
+                      max={planned}
+                    />
+                  </span>
+                )}
+                <span className="task-section-actions">
                   <Button
                     label={labels.deletePhase}
                     tooltip={labels.deletePhase}
@@ -838,7 +919,7 @@ export function TaskDocumentDashboard(
                         {
                           key: "title",
                           header: labels.item,
-                          width: proportional(3),
+                          width: proportional(3, { minWidth: 120 }),
                           renderCell: (item) => (
                             <button
                               className="task-item-main"
@@ -854,7 +935,7 @@ export function TaskDocumentDashboard(
                         {
                           key: "status",
                           header: labels.status,
-                          width: proportional(1.2),
+                          width: proportional(1.2, { minWidth: 128 }),
                           renderCell: (item) => (
                             <label className={`task-status ${item.status}`}>
                               <i />
@@ -880,7 +961,7 @@ export function TaskDocumentDashboard(
                         {
                           key: "tags",
                           header: labels.tags,
-                          width: proportional(1.5),
+                          width: proportional(1.5, { minWidth: 112 }),
                           renderCell: (item) => (
                             <div className="task-item-tags">
                               {item.tags.map((tag) => (
@@ -892,7 +973,7 @@ export function TaskDocumentDashboard(
                         {
                           key: "dependencies",
                           header: labels.dependencies,
-                          width: proportional(1.2),
+                          width: proportional(1.2, { minWidth: 100 }),
                           renderCell: (item) => (
                             <div className="task-item-dependencies">
                               {item.prerequisites.map((id) => {
@@ -930,9 +1011,9 @@ export function TaskDocumentDashboard(
                         {
                           key: "actions",
                           header: "",
-                          width: proportional(.7),
+                          width: proportional(.7, { minWidth: 44 }),
                           renderCell: (item) => (
-                            <span className="task-section-actions">
+                            <span className="task-section-actions task-item-actions">
                               {onDeleteItem && (
                                 <Button
                                   label={labels.deleteTask}
@@ -1073,9 +1154,24 @@ function NewSection(
 ) {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [error, setError] = useState("");
   const valid = Boolean(name.trim()) &&
     !sections.some((section) => fold(section.title) === fold(name));
+  const performAdd = async () => {
+    if (!valid || busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await onAdd(name.trim());
+      close();
+    } catch (reason) {
+      setError(String(reason));
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
   return (
     <Modal
       labels={labels}
@@ -1083,6 +1179,10 @@ function NewSection(
       dismiss={close}
       busy={busy}
       error={error}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void performAdd();
+      }}
       actions={
         <Button
           label={labels.save}
@@ -1092,13 +1192,7 @@ function NewSection(
           isIconOnly
           icon={<Check size={17} />}
           isDisabled={!valid || busy}
-          onClick={() => {
-            setBusy(true);
-            void onAdd(name.trim()).then(close).catch((reason) => {
-              setError(String(reason));
-              setBusy(false);
-            });
-          }}
+          type="submit"
         />
       }
     >
@@ -1107,6 +1201,8 @@ function NewSection(
           {labels.title}
           <input
             autoFocus
+            data-task-initial-focus
+            disabled={busy}
             value={name}
             onChange={(event) => setName(event.target.value)}
           />

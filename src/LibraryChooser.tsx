@@ -108,7 +108,7 @@ export default function LibraryChooser({ recentLibraries, onOpen }: Props) {
 
     return (
       <main className="library-chooser form-screen">
-        <section className="library-form" aria-label={isCreate ? en.library.create : en.library.clone}>
+        <form className="library-form" aria-label={isCreate ? en.library.create : en.library.clone} onSubmit={event => { event.preventDefault(); if (!canSubmit || isWorking) return; void (isCreate ? submitCreate() : submitClone()); }}>
           <header className="form-card-header">
             <h1>{isCreate ? en.library.create : en.library.clone}</h1>
           </header>
@@ -127,7 +127,7 @@ export default function LibraryChooser({ recentLibraries, onOpen }: Props) {
               <span>{en.library.location}</span>
               <div className="path-field">
                 <input value={location} readOnly />
-                <Button label={en.library.chooseFolder} variant="ghost" size="sm" isIconOnly icon={<FolderOpen size={18} />} onClick={() => void selectLocation()} />
+                <Button label={en.library.chooseFolder} type="button" variant="ghost" size="sm" isIconOnly icon={<FolderOpen size={18} />} onClick={() => void selectLocation()} />
               </div>
             </label>
             {error && <p className="form-error" role="alert">{error}</p>}
@@ -138,16 +138,15 @@ export default function LibraryChooser({ recentLibraries, onOpen }: Props) {
             </button>
             <button
               className="form-action-button primary"
-              type="button"
+              type="submit"
               aria-label={en.library.confirm}
               title={en.library.confirm}
               disabled={!canSubmit || isWorking}
-              onClick={() => void (isCreate ? submitCreate() : submitClone())}
             >
               <Check size={20} strokeWidth={2.25} />
             </button>
           </footer>
-        </section>
+        </form>
       </main>
     );
   }
