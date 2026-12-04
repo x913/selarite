@@ -1,22 +1,24 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { Crepe } from '@milkdown/crepe';
 import type { Ctx } from '@milkdown/kit/ctx';
 import { editorViewCtx, editorViewOptionsCtx } from '@milkdown/kit/core';
-import { linkSchema } from '@milkdown/kit/preset/commonmark';
+import { linkAttr, linkSchema } from '@milkdown/kit/preset/commonmark';
 import { TextSelection } from '@milkdown/kit/prose/state';
 import type { Node as ProseMirrorNode } from '@milkdown/kit/prose/model';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import { calloutDetail, calloutKinds, calloutNode, calloutRemark, type CalloutKind } from './callout';
+import type { LinkTarget } from './desktop';
 import '@milkdown/crepe/theme/common/style.css';
 import '@milkdown/crepe/theme/frame.css';
 
-export type LinkTarget = { id: string; path: string; title: string };
+export type MilkdownHandle = { getEditedMarkdown: () => string | undefined };
 
 type Props = {
   content: string;
   onChange: (content: string) => void;
   linkTargets: LinkTarget[];
-  onOpenLink: (id: string) => void;
+  onOpenLink: (target: LinkTarget) => void;
+  ref?: Ref<MilkdownHandle>;
   notePath: string;
   resolveDrawingPreview: (drawingId: string) => Promise<string>;
   onDraw: (request: DrawingRequest) => void;
@@ -33,10 +35,13 @@ const noteLinkIcon = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height=
 const calloutIcon = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H8l-5 3V6a2 2 0 0 1 2-2Zm7 3.5a1 1 0 0 0-1 1v4a1 1 0 1 0 2 0v-4a1 1 0 0 0-1-1Zm0 8a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5Z"/></svg>';
 const calloutMenuIcon = (emoji: string) => `<span style="font-size:18px;line-height:1">${emoji}</span>`;
 const drawingIcon = '<svg data-selarite-drawing-icon="true" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="m4 17 4-4 3 3 5-6 4 5v3H4v-1Zm1-9h14v2H5V8Zm0 12h14v2H5v-2Z"/></svg>';
+const internalLink = /^selarite:\/\/(note|task)\/([a-f0-9-]+)$/i;
 
-export default function MilkdownEditor({ content, onChange, linkTargets, onOpenLink, notePath, resolveDrawingPreview, onDraw }: Props) {
+export default function MilkdownEditor({ content, onChange, linkTargets, onOpenLink, notePath, resolveDrawingPreview, onDraw, ref }: Props) {
   const editorRoot = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Crepe | null>(null);
+  const initialDocument = useRef<ProseMirrorNode | null>(null);
+  const publishedEdit = useRef(false);
   const onChangeRef = useRef(onChange);
   const linkTargetsRef = useRef(linkTargets);
   const onOpenLinkRef = useRef(onOpenLink);
@@ -51,6 +56,16 @@ export default function MilkdownEditor({ content, onChange, linkTargets, onOpenL
   onDrawRef.current = onDraw;
   notePathRef.current = notePath;
   resolveDrawingPreviewRef.current = resolveDrawingPreview;
+
+  useImperativeHandle(ref, () => ({
+    getEditedMarkdown() {
+      const editor = editorRef.current;
+      const initial = initialDocument.current;
+      if (!editor || !initial) return;
+      const current = editor.editor.action(ctx => ctx.get(editorViewCtx).state.doc);
+      if (publishedEdit.current || !current.eq(initial)) return editor.getMarkdown();
+    },
+  }), []);
 
   useEffect(() => {
     if (!editorRoot.current) return;
@@ -109,6 +124,11 @@ export default function MilkdownEditor({ content, onChange, linkTargets, onOpenL
       },
     });
     editor.editor
+      .config(ctx => ctx.update(linkAttr.key, previous => mark => ({
+        ...previous(mark),
+        // Milkdown strips custom protocols from href. Keep internal links available to the editor.
+        'data-selarite-link': internalLink.test(mark.attrs.href) ? mark.attrs.href : null,
+      })))
       .config(ctx => ctx.update(editorViewOptionsCtx, previous => ({
         ...previous,
         attributes: {
@@ -120,17 +140,22 @@ export default function MilkdownEditor({ content, onChange, linkTargets, onOpenL
       // context, so the transformer cannot resolve `selarite-callout-directive`.
       .use(calloutRemark)
       .use(calloutNode);
-    editor.on(listener => listener.markdownUpdated((_ctx, markdown) => onChangeRef.current(markdown)));
+    editor.on(listener => listener.markdownUpdated((_ctx, markdown) => {
+      if (disposed) return;
+      publishedEdit.current = true;
+      onChangeRef.current(markdown);
+    }));
 
     const openInternalLink = (event: MouseEvent) => {
-      if (!event.metaKey) return;
-      const anchor = event.target instanceof Element ? event.target.closest('a') : null;
-      const href = anchor?.getAttribute('href');
-      const id = href?.match(/^selarite:\/\/note\/([a-f0-9-]+)$/i)?.[1];
-      if (!id) return;
+      const anchor = event.target instanceof Element ? event.target.closest('a[data-selarite-link]') : null;
+      const link = anchor?.getAttribute('data-selarite-link')?.match(internalLink);
+      if (!link) return;
       event.preventDefault();
+      if (!event.metaKey) return;
       event.stopPropagation();
-      onOpenLinkRef.current(id);
+      const [, kind, id] = link;
+      const target = linkTargetsRef.current.find(item => item.kind === kind.toLowerCase() && item.id.toLowerCase() === id.toLowerCase());
+      if (target) onOpenLinkRef.current(target);
     };
     mount.addEventListener('click', openInternalLink);
     const drawingShortcut = (event: KeyboardEvent) => {
@@ -158,6 +183,8 @@ export default function MilkdownEditor({ content, onChange, linkTargets, onOpenL
       }
       editorRef.current = editor;
       const view = editor.editor.action(ctx => ctx.get(editorViewCtx));
+      initialDocument.current = view.state.doc;
+      publishedEdit.current = false;
       const originalNodeViews = view.props.nodeViews ?? {};
       const wrappedNodeViews = { ...originalNodeViews };
       (['image', 'image-block'] as const).forEach(name => {
@@ -186,13 +213,14 @@ export default function MilkdownEditor({ content, onChange, linkTargets, onOpenL
     };
   }, []);
 
-  const targets = linkSelection ? linkTargets.filter(target => target.title.toLowerCase().includes(linkSelection.query.toLowerCase())).slice(0, 8) : [];
-  const insertNoteLink = (target: LinkTarget) => {
+  const query = linkSelection?.query.trim().toLowerCase() ?? '';
+  const targets = linkSelection ? linkTargets.filter(target => `${target.title} ${target.path}`.toLowerCase().includes(query)).slice(0, 8) : [];
+  const insertLink = (target: LinkTarget) => {
     if (!linkSelection || !editorRef.current) return;
     editorRef.current.editor.action(ctx => {
       const view = ctx.get(editorViewCtx);
       const selection = TextSelection.create(view.state.doc, linkSelection.from, linkSelection.to);
-      const mark = linkSchema.type(ctx).create({ href: `selarite://note/${target.id}`, title: null });
+      const mark = linkSchema.type(ctx).create({ href: `selarite://${target.kind}/${target.id}`, title: null });
       view.dispatch(view.state.tr.setSelection(selection).addMark(linkSelection.from, linkSelection.to, mark).scrollIntoView());
       view.focus();
     });
@@ -205,7 +233,7 @@ export default function MilkdownEditor({ content, onChange, linkTargets, onOpenL
     setCalloutPickerOpen(false);
   };
 
-  return <div className="milkdown-editor"><div className="milkdown-mount" ref={editorRoot} />{linkSelection && <div className="note-link-picker" role="dialog" aria-label="Link note"><input autoFocus value={linkSelection.query} onChange={event => setLinkSelection(current => current ? { ...current, query: event.target.value } : current)} placeholder="Search notes" />{targets.length ? <div className="note-link-results">{targets.map(target => <button key={target.id} onMouseDown={event => { event.preventDefault(); insertNoteLink(target); }}><strong>{target.title}</strong><span>{target.path}</span></button>)}</div> : <span className="note-link-empty">No matching notes</span>}</div>}{calloutPickerOpen && <div className="callout-picker" role="dialog" aria-label="Insert callout">{calloutKinds.map(kind => { const detail = calloutDetail(kind); return <button key={kind} onMouseDown={event => { event.preventDefault(); insertCallout(kind); }}>{detail.emoji} {detail.label}</button>; })}</div>}</div>;
+  return <div className="milkdown-editor"><div className="milkdown-mount" ref={editorRoot} />{linkSelection && <div className="note-link-picker" role="dialog" aria-label="Link document"><input autoFocus value={linkSelection.query} onChange={event => setLinkSelection(current => current ? { ...current, query: event.target.value } : current)} placeholder="Search notes and tasks" />{targets.length ? <div className="note-link-results">{targets.map(target => <button key={`${target.kind}/${target.id}`} onMouseDown={event => event.preventDefault()} onClick={() => insertLink(target)}><strong>{target.title}</strong><span>{target.path}</span></button>)}</div> : <span className="note-link-empty">No matching documents</span>}</div>}{calloutPickerOpen && <div className="callout-picker" role="dialog" aria-label="Insert callout">{calloutKinds.map(kind => { const detail = calloutDetail(kind); return <button key={kind} onMouseDown={event => { event.preventDefault(); insertCallout(kind); }}>{detail.emoji} {detail.label}</button>; })}</div>}</div>;
 }
 
 function drawingIdForSrc(src: string, notePath: string): string | null {

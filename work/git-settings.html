@@ -1,0 +1,351 @@
+<section id="selarite-git-design" aria-label="Selarite Git settings">
+  <div class="sg-top">
+    <span class="sg-brand">Selarite</span>
+    <span class="sg-crumb">Library <span>/</span> Rockcastle <span>/</span> <b>Roadmap</b></span>
+  </div>
+  <div class="sg-workspace">
+    <aside class="sg-library" aria-label="Library">
+      <div class="sg-library-heading">
+        <strong>Library</strong>
+        <span id="sg-tree-count" aria-live="polite">4 changed</span>
+      </div>
+      <div class="sg-tree-row sg-folder"><i data-lucide="folder-open" aria-hidden="true"></i> Rockcastle <span data-group="Rockcastle" class="sg-dot"></span></div>
+      <div class="sg-tree-row sg-tree-file sg-current"><i data-lucide="list-checks" aria-hidden="true"></i> Roadmap <span data-mark="roadmap" class="sg-dot"></span></div>
+      <div class="sg-tree-row sg-tree-file"><i data-lucide="file-text" aria-hidden="true"></i> NPC simulation <span data-mark="npc" class="sg-dot"></span></div>
+      <div class="sg-tree-row sg-tree-file"><i data-lucide="file-text" aria-hidden="true"></i> Phase 3 notes <span data-mark="notes" class="sg-dot"></span></div>
+      <div class="sg-tree-row sg-folder"><i data-lucide="folder-open" aria-hidden="true"></i> Attachments <span data-group="Attachments" class="sg-dot"></span></div>
+      <div class="sg-tree-row sg-tree-file"><i data-lucide="file-image" aria-hidden="true"></i> Map draft <span data-mark="map" class="sg-dot"></span></div>
+    </aside>
+    <div class="sg-document" aria-label="Roadmap">
+      <h1>Roadmap</h1>
+      <h2>Phase 3 · NPC autonomy</h2>
+      <ul>
+        <li>Define NPC schedules</li>
+        <li>Model daily routines</li>
+        <li>Review simulation results</li>
+      </ul>
+    </div>
+    <aside class="sg-settings" aria-label="Settings">
+      <strong class="sg-settings-title">Settings</strong>
+      <div class="sg-primary-tabs" aria-label="Settings sections">
+        <span class="sg-active">Git</span><span>MCP</span><span>LLM</span>
+      </div>
+      <div class="sg-repo">
+        <div class="sg-repo-heading">
+          <span><i data-lucide="git-branch" aria-hidden="true"></i><strong>main</strong></span>
+          <button id="sg-edit" type="button" aria-controls="sg-remote-form" aria-expanded="false">Edit remote</button>
+        </div>
+        <div id="sg-remote-display" class="sg-remote-text">
+          <span>origin</span><code id="sg-remote-value">git@github.com:example/library.git</code>
+        </div>
+        <form id="sg-remote-form" hidden>
+          <label for="sg-remote-input">Remote URL</label>
+          <input id="sg-remote-input" type="text" spellcheck="false" autocomplete="off" required>
+          <div class="sg-form-actions">
+            <button id="sg-cancel-remote" type="button">Cancel</button>
+            <button type="submit" class="sg-solid">Save</button>
+          </div>
+        </form>
+      </div>
+      <div class="sg-subtabs" role="tablist" aria-label="Git">
+        <button type="button" id="sg-changes-tab" role="tab" aria-selected="true" aria-controls="sg-changes">Changes <span id="sg-change-count">4</span></button>
+        <button type="button" id="sg-history-tab" role="tab" aria-selected="false" aria-controls="sg-history">History</button>
+      </div>
+      <div id="sg-changes" role="tabpanel" aria-labelledby="sg-changes-tab">
+        <div id="sg-commit-content">
+          <div class="sg-select">
+            <label><input id="sg-select-all" type="checkbox" checked> Select all</label>
+            <span id="sg-selection" aria-live="polite">4 of 4 selected</span>
+          </div>
+          <div class="sg-files">
+            <label class="sg-file" data-file="roadmap" data-group="Rockcastle">
+              <input type="checkbox" checked aria-label="Include Roadmap.md">
+              <span class="sg-file-name"><strong>Roadmap.md</strong><small>Rockcastle</small></span>
+              <span class="sg-file-state" data-status="modified" aria-label="Modified">M</span>
+            </label>
+            <label class="sg-file" data-file="npc" data-group="Rockcastle">
+              <input type="checkbox" checked aria-label="Include NPC simulation.md">
+              <span class="sg-file-name"><strong>NPC simulation.md</strong><small>Rockcastle</small></span>
+              <span class="sg-file-state" data-status="modified" aria-label="Modified">M</span>
+            </label>
+            <label class="sg-file" data-file="notes" data-group="Rockcastle">
+              <input type="checkbox" checked aria-label="Include Phase 3 notes.md">
+              <span class="sg-file-name"><strong>Phase 3 notes.md</strong><small>Rockcastle</small></span>
+              <span class="sg-file-state" data-status="added" aria-label="New file">A</span>
+            </label>
+            <label class="sg-file" data-file="map" data-group="Attachments">
+              <input type="checkbox" checked aria-label="Include Map draft.png">
+              <span class="sg-file-name"><strong>Map draft.png</strong><small>Attachments</small></span>
+              <span class="sg-file-state" data-status="added" aria-label="New file">A</span>
+            </label>
+          </div>
+          <label class="sg-message" for="sg-message-input">Commit message</label>
+          <textarea id="sg-message-input" rows="2" placeholder="Commit message">Update 4 library files</textarea>
+          <button id="sg-commit" type="button" class="sg-solid">
+            <i data-lucide="git-commit-horizontal" aria-hidden="true"></i> <span id="sg-commit-label">Commit 4 files</span>
+          </button>
+        </div>
+        <div id="sg-clean" class="sg-empty" hidden><i data-lucide="check" aria-hidden="true"></i> No changes to commit</div>
+      </div>
+      <div id="sg-history" role="tabpanel" aria-labelledby="sg-history-tab" hidden>
+        <ul id="sg-history-list">
+          <li><strong>Update library structure</strong><small>Local · not pushed</small></li>
+          <li><strong>Initial library</strong><small>Pushed</small></li>
+        </ul>
+      </div>
+      <div class="sg-push-footer">
+        <div>
+          <strong id="sg-push-count" aria-live="polite">1 commit to push</strong>
+          <small id="sg-push-destination">origin / main</small>
+        </div>
+        <button id="sg-push" type="button"><i data-lucide="arrow-up" aria-hidden="true"></i> Push</button>
+      </div>
+    </aside>
+  </div>
+</section>
+<style>
+  #selarite-git-design {
+    color-scheme: light dark;
+    --sg-panel: light-dark(#fbfcfb, #1c221f);
+    --sg-paper: light-dark(#fff, #202723);
+    --sg-text: light-dark(#27342c, #e5ebe7);
+    --sg-secondary: light-dark(#59675f, #afbbb3);
+    --sg-border: light-dark(#dfe5e0, #36443b);
+    --sg-accent: light-dark(#317653, #84c6a1);
+    --sg-button: light-dark(#317653, #84c6a1);
+    --sg-on-button: light-dark(#fff, #17251d);
+    --sg-tint: light-dark(#eaf2ec, #2b3b31);
+    color: var(--sg-text);
+    background: var(--sg-paper);
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    border: 1px solid var(--sg-border);
+    border-radius: 9px;
+  }
+  #selarite-git-design * { box-sizing: border-box; }
+  #selarite-git-design [hidden] { display: none !important; }
+  #selarite-git-design strong, #selarite-git-design b { font-weight: 600; }
+  #selarite-git-design small { color: var(--sg-secondary); font-size: 11px; }
+  #selarite-git-design svg { inline-size: 14px; block-size: 14px; flex: none; vertical-align: middle; }
+  #selarite-git-design .sg-top { display: flex; align-items: center; min-height: 46px; gap: 18px; padding: 0 15px; border-bottom: 1px solid var(--sg-border); }
+  #selarite-git-design .sg-brand { font-weight: 600; }
+  #selarite-git-design .sg-crumb { color: var(--sg-secondary); min-width: 0; overflow-wrap: anywhere; }
+  #selarite-git-design .sg-crumb span { margin: 0 4px; }
+  #selarite-git-design .sg-crumb b { color: var(--sg-text); }
+  #selarite-git-design .sg-workspace {
+    display: grid;
+    grid-template-columns: minmax(144px, 20%) minmax(0, 1fr) minmax(336px, 37%);
+  }
+  #selarite-git-design .sg-library { background: var(--sg-panel); border-right: 1px solid var(--sg-border); padding: 15px 9px; }
+  #selarite-git-design .sg-library-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 0 4px 12px; }
+  #selarite-git-design #sg-tree-count { color: var(--sg-secondary); font-size: 11px; }
+  #selarite-git-design .sg-tree-row { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 4px 5px; border-radius: 5px; min-width: 0; }
+  #selarite-git-design .sg-tree-file { padding-inline-start: 15px; }
+  #selarite-git-design .sg-folder { font-weight: 500; margin-block-start: 5px; }
+  #selarite-git-design .sg-current { background: var(--sg-tint); }
+  #selarite-git-design .sg-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--sg-accent); margin-inline-start: auto; flex: none; }
+  #selarite-git-design .sg-document { min-width: 0; padding: 46px clamp(16px, 4vw, 54px); }
+  #selarite-git-design .sg-document h1 { margin: 0 0 26px; font-size: clamp(21px, 3vw, 28px); font-weight: 600; }
+  #selarite-git-design .sg-document h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
+  #selarite-git-design .sg-document ul { padding-inline-start: 17px; color: var(--sg-secondary); margin: 0; }
+  #selarite-git-design .sg-document li + li { margin-block-start: 5px; }
+  #selarite-git-design .sg-settings { display: flex; min-width: 0; flex-direction: column; padding: 15px 14px 12px; border-left: 1px solid var(--sg-border); background: var(--sg-panel); }
+  #selarite-git-design .sg-settings-title { font-size: 14px; margin-bottom: 10px; }
+  #selarite-git-design .sg-primary-tabs { display: flex; gap: 19px; border-bottom: 1px solid var(--sg-border); color: var(--sg-secondary); }
+  #selarite-git-design .sg-primary-tabs span { padding: 0 1px 7px; }
+  #selarite-git-design .sg-primary-tabs .sg-active { border-bottom: 2px solid var(--sg-accent); color: var(--sg-text); font-weight: 600; }
+  #selarite-git-design .sg-repo { border-bottom: 1px solid var(--sg-border); padding: 11px 0; }
+  #selarite-git-design .sg-repo-heading, #selarite-git-design .sg-select, #selarite-git-design .sg-push-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  #selarite-git-design .sg-repo-heading span { display: flex; align-items: center; gap: 6px; }
+  #selarite-git-design .sg-remote-text { display: flex; flex-wrap: wrap; gap: 2px 7px; align-items: baseline; margin-top: 4px; }
+  #selarite-git-design .sg-remote-text span, #selarite-git-design .sg-remote-text code { color: var(--sg-secondary); font-size: 11px; }
+  #selarite-git-design .sg-remote-text code { overflow-wrap: anywhere; }
+  #selarite-git-design #sg-remote-form { display: grid; gap: 6px; margin-top: 7px; }
+  #selarite-git-design .sg-form-actions { display: flex; justify-content: flex-end; gap: 6px; }
+  #selarite-git-design button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 30px;
+    padding: 4px 9px;
+    border: 1px solid var(--sg-border);
+    border-radius: 6px;
+    font: inherit;
+    font-weight: 500;
+    color: var(--sg-text);
+    background: var(--sg-paper);
+  }
+  #selarite-git-design button:enabled { cursor: pointer; }
+  #selarite-git-design button:enabled:hover { background: var(--sg-tint); }
+  #selarite-git-design button:disabled { opacity: .48; }
+  #selarite-git-design button.sg-solid { color: var(--sg-on-button); background: var(--sg-button); border-color: var(--sg-button); }
+  #selarite-git-design button.sg-solid:enabled:hover { filter: brightness(1.06); }
+  #selarite-git-design #sg-edit { background: transparent; border-color: transparent; color: var(--sg-accent); font-size: 12px; min-height: 23px; padding: 0 2px; }
+  #selarite-git-design .sg-subtabs { display: flex; gap: 5px; margin: 9px 0 5px; }
+  #selarite-git-design .sg-subtabs button { background: transparent; border-color: transparent; color: var(--sg-secondary); }
+  #selarite-git-design .sg-subtabs [aria-selected="true"] { background: var(--sg-tint); color: var(--sg-text); }
+  #selarite-git-design #sg-change-count { color: var(--sg-secondary); font-variant-numeric: tabular-nums; }
+  #selarite-git-design .sg-select { padding: 6px 1px; }
+  #selarite-git-design .sg-select label { display: flex; align-items: center; gap: 7px; font-weight: 500; }
+  #selarite-git-design #sg-selection { color: var(--sg-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+  #selarite-git-design input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var(--sg-accent); }
+  #selarite-git-design .sg-file {
+    display: grid;
+    grid-template-columns: 14px minmax(0, 1fr) 15px;
+    align-items: center;
+    gap: 8px;
+    min-height: 41px;
+    padding: 5px 2px;
+    border-top: 1px solid var(--sg-border);
+    cursor: pointer;
+  }
+  #selarite-git-design .sg-file:hover { background: var(--sg-tint); }
+  #selarite-git-design .sg-file-name strong { display: block; overflow-wrap: anywhere; font-weight: 500; }
+  #selarite-git-design .sg-file-name small { display: block; margin-top: 1px; }
+  #selarite-git-design .sg-file-state { text-align: end; font: 12px ui-monospace, monospace; color: var(--sg-secondary); }
+  #selarite-git-design .sg-file-state[data-status="added"] { color: var(--sg-accent); }
+  #selarite-git-design .sg-message { display: block; padding-top: 10px; margin: 0 0 5px; border-top: 1px solid var(--sg-border); font-weight: 500; }
+  #selarite-git-design textarea, #selarite-git-design input[type="text"] {
+    display: block; width: 100%; min-width: 0; padding: 7px 8px; border: 1px solid var(--sg-border);
+    border-radius: 6px; background: var(--sg-paper); color: var(--sg-text); font: inherit;
+  }
+  #selarite-git-design textarea { resize: vertical; min-height: 51px; }
+  #selarite-git-design #sg-commit { margin-top: 7px; width: 100%; }
+  #selarite-git-design .sg-empty { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 94px; color: var(--sg-secondary); }
+  #selarite-git-design .sg-empty svg { color: var(--sg-accent); }
+  #selarite-git-design .sg-push-footer { margin-top: 12px; padding-top: 9px; border-top: 1px solid var(--sg-border); }
+  #selarite-git-design .sg-push-footer div { display: grid; gap: 1px; }
+  #selarite-git-design #sg-push { min-width: 74px; }
+  #selarite-git-design #sg-history-list { list-style: none; margin: 0; padding: 0; }
+  #selarite-git-design #sg-history-list li { display: grid; gap: 2px; padding: 9px 1px; border-bottom: 1px solid var(--sg-border); }
+  #selarite-git-design #sg-history-list li:last-child { border-bottom: 0; }
+  @media (max-width: 740px) {
+    #selarite-git-design .sg-workspace { grid-template-columns: minmax(145px, 1fr) minmax(316px, 2fr); }
+    #selarite-git-design .sg-document { display: none; }
+    #selarite-git-design .sg-library { border-right: 0; }
+  }
+  @media (max-width: 495px) {
+    #selarite-git-design .sg-workspace { grid-template-columns: minmax(0, 1fr); }
+    #selarite-git-design .sg-library { display: none; }
+    #selarite-git-design .sg-settings { border-left: 0; }
+  }
+  @media (pointer: coarse) {
+    #selarite-git-design button, #selarite-git-design .sg-select label, #selarite-git-design .sg-file { min-height: 44px; }
+    #selarite-git-design textarea, #selarite-git-design input[type="text"] { font-size: 16px; }
+  }
+</style>
+<script>
+(() => {
+  const root = document.getElementById("selarite-git-design");
+  const element = (name) => root.querySelector("#sg-" + name);
+  const rows = Array.from(root.querySelectorAll(".sg-file"));
+  const selectAll = element("select-all");
+  const message = element("message-input");
+  const commit = element("commit");
+  const push = element("push");
+  const remoteForm = element("remote-form");
+  const remoteInput = element("remote-input");
+  const edit = element("edit");
+  const history = element("history-list");
+  let remote = element("remote-value").textContent;
+  let ahead = 1;
+  let customMessage = false;
+
+  const remaining = () => rows.filter((row) => !row.hidden);
+  const selected = () => remaining().filter((row) => row.querySelector("input").checked);
+
+  function render() {
+    const files = remaining();
+    const picks = selected();
+    const count = files.length;
+    const marked = picks.length;
+    selectAll.checked = count > 0 && marked === count;
+    selectAll.indeterminate = marked > 0 && marked < count;
+    element("selection").textContent = marked + " of " + count + " selected";
+    element("change-count").textContent = count;
+    element("tree-count").textContent = count ? count + " changed" : "Clean";
+    element("commit-content").hidden = !count;
+    element("clean").hidden = !!count;
+    commit.disabled = !marked;
+    element("commit-label").textContent = marked ? "Commit " + marked + (marked === 1 ? " file" : " files") : "Commit";
+    message.placeholder = marked === 1 ? "Update " + picks[0].querySelector("strong").textContent
+      : marked ? "Update " + marked + " library files" : "Commit message";
+    if (!customMessage) message.value = marked ? message.placeholder : "";
+
+    for (const dot of root.querySelectorAll("[data-mark]")) {
+      dot.hidden = !files.some((file) => file.dataset.file === dot.dataset.mark);
+    }
+    for (const dot of root.querySelectorAll(".sg-dot[data-group]")) {
+      dot.hidden = !files.some((file) => file.dataset.group === dot.dataset.group);
+    }
+    element("push-count").textContent = ahead ? ahead + (ahead === 1 ? " commit to push" : " commits to push") : "Up to date";
+    push.disabled = !ahead;
+  }
+
+  function toggleRemote(open) {
+    edit.setAttribute("aria-expanded", String(open));
+    remoteForm.hidden = !open;
+    element("remote-display").hidden = open;
+    if (open) {
+      remoteInput.value = remote;
+      remoteInput.focus();
+    }
+  }
+
+  edit.addEventListener("click", () => toggleRemote(remoteForm.hidden));
+  element("cancel-remote").addEventListener("click", () => {
+    toggleRemote(false);
+    edit.focus();
+  });
+  remoteForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!remoteInput.value.trim()) return;
+    remote = remoteInput.value.trim();
+    element("remote-value").textContent = remote;
+    toggleRemote(false);
+    edit.focus();
+  });
+
+  for (const tab of ["changes", "history"]) {
+    element(tab + "-tab").addEventListener("click", () => {
+      for (const other of ["changes", "history"]) {
+        element(other).hidden = other !== tab;
+        element(other + "-tab").setAttribute("aria-selected", String(other === tab));
+      }
+    });
+  }
+
+  element("changes").addEventListener("change", (event) => {
+    if (event.target === selectAll) {
+      for (const row of remaining()) row.querySelector("input").checked = selectAll.checked;
+    }
+    if (event.target.matches("input[type=checkbox]")) render();
+  });
+  message.addEventListener("input", () => { customMessage = !!message.value.trim(); });
+  commit.addEventListener("click", () => {
+    const picks = selected();
+    if (!picks.length) return;
+    const item = document.createElement("li");
+    const title = document.createElement("strong");
+    const status = document.createElement("small");
+    title.textContent = message.value.trim() || message.placeholder;
+    status.textContent = "Local · not pushed";
+    item.append(title, status);
+    history.prepend(item);
+    for (const row of picks) {
+      row.hidden = true;
+      const treeRow = root.querySelector('[data-mark="' + row.dataset.file + '"]');
+      treeRow.hidden = true;
+    }
+    ahead += 1;
+    customMessage = false;
+    render();
+  });
+  push.addEventListener("click", () => {
+    ahead = 0;
+    for (const status of history.querySelectorAll("small")) status.textContent = "Pushed";
+    render();
+  });
+  render();
+})();
+</script>

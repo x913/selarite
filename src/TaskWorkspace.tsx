@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   type TaskDocument,
@@ -14,8 +14,10 @@ export const tasksLabel = taskLocale === "ru" ? "Задачи" : "Tasks";
 
 type Props = {
   path: string;
-  taskPath?: string | null;
-  onSnapshot?: (document: TaskDocument) => void;
+  document: TaskDocument;
+  moving: boolean;
+  onWrite: (write: () => Promise<TaskDocument>) => Promise<TaskDocument>;
+  onSnapshot: (document: TaskDocument) => void;
   focusRequest?: { documentPath: string; sectionId?: string; itemId?: string; token: number } | null;
   onFocusConsumed?: (token: number) => void;
 };
@@ -26,29 +28,25 @@ const currentKey = (path: string, taskPath?: string | null) =>
 export default function TaskWorkspace(
   {
     path,
-    taskPath,
+    document: taskDocument,
+    moving,
+    onWrite,
     onSnapshot,
     focusRequest,
     onFocusConsumed,
   }: Props,
 ) {
-  const target = taskPath ?? null;
+  const target = taskDocument.path;
   const key = currentKey(path, target);
   const keyRef = useRef(key);
   const requestRef = useRef(0);
-  const [taskDocument, setTaskDocument] = useState<TaskDocument | null>(null);
   const [error, setError] = useState("");
-  useEffect(() => {
+  useLayoutEffect(() => {
     keyRef.current = key;
     requestRef.current++;
-    setTaskDocument(null);
     setError("");
   }, [key]);
-  useEffect(() => {
-    if (taskDocument) onSnapshot?.(taskDocument);
-  }, [key, onSnapshot, taskDocument]);
   const refresh = useCallback(async () => {
-    if (!target) return;
     const version = ++requestRef.current;
     const startedKey = key;
     try {
@@ -59,16 +57,16 @@ export default function TaskWorkspace(
       if (version !== requestRef.current || keyRef.current !== startedKey) {
         return;
       }
-      setTaskDocument(next);
+      onSnapshot(next);
       setError("");
     } catch (reason) {
       if (version === requestRef.current && keyRef.current === startedKey) {
         setError(String(reason));
       }
     }
-  }, [key, path, target]);
+  }, [key, onSnapshot, path, target]);
   useEffect(() => {
-    if (!target) return;
+    if (moving) return;
     let active = true;
     let timer = 0;
     const poll = async () => {
@@ -88,23 +86,20 @@ export default function TaskWorkspace(
       window.removeEventListener("focus", visible);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [refresh, target]);
+  }, [moving, refresh]);
   const mutate = useCallback(
     async (command: string, payload: Record<string, unknown>) => {
       const startedKey = key;
       const version = requestRef.current;
-      const next = await invoke<TaskDocument>(command, payload);
+      const next = await onWrite(() => invoke<TaskDocument>(command, payload));
       if (keyRef.current === startedKey && requestRef.current === version) {
-        setTaskDocument(next);
+        onSnapshot(next);
       }
       return next;
     },
-    [key],
+    [key, onSnapshot, onWrite],
   );
   const addSection = useCallback((title: string, expectedRevision: string) => {
-    if (!target) {
-      return Promise.reject(new Error("Open a task document first."));
-    }
     return mutate("add_task_section", {
       path,
       documentPath: target,
@@ -116,12 +111,9 @@ export default function TaskWorkspace(
     (
       sectionId: string,
       item: TaskItem,
-      original: TaskItem | null,
+      _original: TaskItem | null,
       expectedRevision: string,
     ) => {
-      if (!target) {
-        return Promise.reject(new Error("Open a task document first."));
-      }
       return mutate("save_task_item", {
         path,
         documentPath: target,
@@ -134,9 +126,6 @@ export default function TaskWorkspace(
   );
   const deleteSection = useCallback(
     (section: TaskSection, expectedRevision: string) => {
-      if (!target) {
-        return Promise.reject(new Error("Open a task document first."));
-      }
       return mutate("delete_task_section", {
         path,
         documentPath: target,
@@ -148,9 +137,6 @@ export default function TaskWorkspace(
   );
   const deleteItem = useCallback(
     (section: TaskSection, item: TaskItem, expectedRevision: string) => {
-      if (!target) {
-        return Promise.reject(new Error("Open a task document first."));
-      }
       return mutate("delete_task_item", {
         path,
         documentPath: target,
@@ -163,49 +149,38 @@ export default function TaskWorkspace(
   );
   const moveItem = useCallback(
     async (
-      fromSectionId: string,
+      _fromSectionId: string,
       toSectionId: string,
       item: TaskItem,
       expectedRevision: string,
     ) => {
-      if (!target) throw new Error("Open a task document first.");
-      const version = requestRef.current;
-      const saved = await invoke<TaskDocument>("save_task_item", {
+      await mutate("save_task_item", {
         path,
         documentPath: target,
         sectionId: toSectionId,
         item,
         expectedRevision,
       });
-      if (keyRef.current === key && requestRef.current === version) {
-        setTaskDocument(saved);
-      }
     },
-    [key, path, target],
+    [mutate, path, target],
   );
 
   return (
-    <section className="task-workspace" aria-label={tasksLabel}>
-      {!target && (
-        <div className="task-empty">
-          <strong>Open a task from the library tree</strong>
-        </div>
-      )}
+    <section className="task-workspace" aria-label={tasksLabel} inert={moving || undefined}>
       {error && <p role="alert" className="task-error">{error}</p>}
-      {taskDocument && (
-        <TaskDocumentDashboard
-          revision={taskDocument.revision}
-          sections={taskDocument.sections}
-          locale={taskLocale}
-          onSaveItem={saveItem}
-          onMoveItem={moveItem}
-          onAddSection={addSection}
-          onDeleteSection={deleteSection}
-          onDeleteItem={deleteItem}
-          focusRequest={focusRequest?.documentPath === target && focusRequest.documentPath === taskDocument.path ? { sectionId: focusRequest.sectionId, itemId: focusRequest.itemId, token: focusRequest.token } : null}
-          onFocusConsumed={onFocusConsumed}
-        />
-      )}
+      <TaskDocumentDashboard
+        key={taskDocument.id ?? taskDocument.path}
+        revision={taskDocument.revision}
+        sections={taskDocument.sections}
+        locale={taskLocale}
+        onSaveItem={saveItem}
+        onMoveItem={moveItem}
+        onAddSection={addSection}
+        onDeleteSection={deleteSection}
+        onDeleteItem={deleteItem}
+        focusRequest={focusRequest?.documentPath === target ? { sectionId: focusRequest.sectionId, itemId: focusRequest.itemId, token: focusRequest.token } : null}
+        onFocusConsumed={onFocusConsumed}
+      />
     </section>
   );
 }

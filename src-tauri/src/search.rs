@@ -36,7 +36,12 @@ fn hidden_or_ignored(name: &str) -> bool {
     name.starts_with('.') || matches!(name, ".git" | ".selarite" | ".localnotes")
 }
 
-fn collect_markdown(root: &Path, current: &Path, output: &mut Vec<PathBuf>) -> Result<(), String> {
+pub(super) fn collect_markdown(
+    root: &Path,
+    current: &Path,
+    output: &mut Vec<PathBuf>,
+    descend: &impl Fn(&Path) -> bool,
+) -> Result<(), String> {
     let mut entries = fs::read_dir(current)
         .map_err(|error| format!("Could not read library files: {error}"))?
         .collect::<Result<Vec<_>, _>>()
@@ -55,7 +60,7 @@ fn collect_markdown(root: &Path, current: &Path, output: &mut Vec<PathBuf>) -> R
         }
         let path = entry.path();
         if file_type.is_dir() {
-            collect_markdown(root, &path, output)?;
+            if descend(&path) { collect_markdown(root, &path, output, descend)?; }
         } else if file_type.is_file()
             && path
                 .extension()
@@ -162,7 +167,7 @@ fn search_library_entries_sync(
         return Ok(Vec::new());
     }
     let mut files = Vec::new();
-    collect_markdown(&root, &root, &mut files)?;
+    collect_markdown(&root, &root, &mut files, &|_| true)?;
     let mut matches = Vec::new();
     for file in files {
         let Ok(source) = fs::read_to_string(&file) else {

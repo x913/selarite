@@ -31,6 +31,12 @@ export type LibraryEntry = {
   kind: 'folder' | 'note' | 'task';
   children: LibraryEntry[];
 };
+export type WorkspaceSession = {
+  collapsedFolders: string[];
+  selectedPath: string | null;
+  openPrimary: { kind: 'note' | 'task'; path: string } | null;
+  sidebarScrollTop: number;
+};
 export type LibrarySearchResult = {
   kind: 'note' | 'task' | 'section' | 'item';
   path: string;
@@ -54,16 +60,26 @@ export type NoteMetadata = {
 };
 export type SourceEntry = { title: string; source: string };
 export type NoteSummary = { id: string; path: string; title: string; tags: string[]; brief: string; subtopics: string[] };
+export type LinkTarget = { id: string; path: string; title: string; kind: 'note' | 'task' };
+type DocumentMove = { path: string; kind: 'note' | 'task'; changedDocuments: string[] };
 
 export type NoteDocument = { path: string; content: string; metadata: NoteMetadata };
 
 export type NoteDrawing = { scene: string; svg: string };
 
 export type GitOverview = {
-  changes: { path: string; status: string }[];
+  branch: string;
+  remote: string | null;
+  changes: { path: string; oldPath?: string | null; status: string }[];
   commits: { id: string; summary: string; authoredAt: string }[];
+  ahead: number;
+  behind: number;
+  hasUpstream: boolean;
   diff: string;
 };
+
+export type GitCommitInput = { paths: string[]; message: string };
+export type GitMutationResult = { overview: GitOverview; message: string };
 
 export type McpConnectionConfig = {
   command: string;
@@ -135,8 +151,21 @@ export async function chooseFolder(title: string): Promise<string | null> {
 export async function getLibraryTree(path: string): Promise<LibraryEntry[]> {
   return invoke<LibraryEntry[]>('library_tree', { path });
 }
+export async function getWorkspaceSession(path: string): Promise<WorkspaceSession> {
+  return invoke<WorkspaceSession>('workspace_session', { path });
+}
+export async function saveWorkspaceSession(path: string, session: WorkspaceSession): Promise<void> {
+  return invoke<void>('save_workspace_session', { path, session });
+}
 export async function getRecentNotes(path: string): Promise<RecentNote[]> { return invoke<RecentNote[]>('recent_notes', { path }); }
 export async function getNoteSummaries(path: string): Promise<NoteSummary[]> { return invoke<NoteSummary[]>('note_summaries', { path }); }
+export async function getLibraryLinkTargets(path: string): Promise<LinkTarget[]> {
+  return invoke<LinkTarget[]>('library_link_targets', { path });
+}
+
+export async function moveLibraryDocument(path: string, sourcePath: string, destinationFolder: string): Promise<DocumentMove> {
+  return invoke<DocumentMove>('move_library_document', { path, sourcePath, destinationFolder });
+}
 
 export async function getLibraryTemplates(path: string): Promise<string[]> {
   return invoke<string[]>('library_templates', { path });
@@ -158,8 +187,8 @@ export async function readNote(path: string, notePath: string): Promise<NoteDocu
   return invoke<NoteDocument>('read_note', { path, notePath });
 }
 
-export async function writeNote(path: string, notePath: string, content: string, metadata: NoteMetadata): Promise<NoteDocument> {
-  return invoke<NoteDocument>('write_note', { path, notePath, content, metadata });
+export async function writeNote(path: string, notePath: string, content: string, metadata: NoteMetadata, preserveFilename = false): Promise<NoteDocument> {
+  return invoke<NoteDocument>('write_note', { path, notePath, content, metadata, preserveFilename });
 }
 
 export async function loadNoteDrawing(path: string, notePath: string, drawingId: string): Promise<NoteDrawing> {
@@ -174,6 +203,15 @@ export async function getNoteDrawingPreview(path: string, notePath: string, draw
 
 export async function getGitOverview(path: string, notePath?: string): Promise<GitOverview> {
   return invoke<GitOverview>('git_overview', { path, notePath });
+}
+export async function commitLibraryChanges(path: string, input: GitCommitInput): Promise<GitMutationResult> {
+  return invoke<GitMutationResult>('commit_library_changes', { path, input });
+}
+export async function setLibraryRemote(path: string, remote: string): Promise<GitOverview> {
+  return invoke<GitOverview>('set_library_remote', { path, input: { remote } });
+}
+export async function pushLibrary(path: string): Promise<GitMutationResult> {
+  return invoke<GitMutationResult>('push_library', { path });
 }
 
 export async function getMcpConnectionConfig(path: string): Promise<McpConnectionConfig> {

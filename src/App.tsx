@@ -1,8 +1,8 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { Button } from '@astryxdesign/core/Button';
 import DOMPurify from 'dompurify';
-import { ArrowUp, Check, ChevronDown, Columns2, FileText, FolderOpen, FolderPlus, GitBranch, Globe2, ListChecks, PanelLeftClose, PanelLeftOpen, PanelRightOpen, PanelTopClose, PanelTopOpen, PlugZap, Plus, Rows3, Save, Settings as SettingsIcon, X } from 'lucide-react';
+import { ArrowUp, Check, ChevronDown, Columns2, FileText, FolderOpen, FolderPlus, Globe2, ListChecks, PanelLeftClose, PanelLeftOpen, PanelRightOpen, PanelTopClose, PanelTopOpen, PlugZap, Plus, Rows3, Save, Settings as SettingsIcon, X } from 'lucide-react';
 import { marked } from 'marked';
 import TaskWorkspace from './TaskWorkspace';
 import { getTaskProgress } from './TaskDashboard';
@@ -10,9 +10,11 @@ import { TaskRunUsage } from './TaskRunUsage';
 import PopoverSelect from './PopoverSelect';
 import LibraryChooser from './LibraryChooser';
 import { FlashcardEditorDock, FlashcardsPanel, ReviewSession, isFlashcardDraftDirty, type FlashcardDraft, type ReviewScope } from './Flashcards';
-import MilkdownEditor, { type DrawingRequest, type LinkTarget } from './MilkdownEditor';
+import MilkdownEditor, { type DrawingRequest, type MilkdownHandle } from './MilkdownEditor';
 import LibrarySearch from './LibrarySearch';
-import { chatWithNote, clearNoteChat, countNoteContext, createFlashcard, createFolder, createLibraryTag, createNote, createTask, deleteFolder, deleteNote, deleteTask, getFolderTaskPrefix, getGitOverview, getLibraryTags, getLibraryTemplates, getLibraryTree, getLlmModels, getLlmSettings, getMcpConnectionConfig, getNoteChat, getNoteSummaries, getRecentNotes, getStartupState, readNote, readTask, renameFolder, renameNote, renameTask, revealInFinder, saveLlmSettings, setFolderTaskPrefix, summarizeNoteChat, testLlmConnection, updateFlashcard, writeNote, loadNoteDrawing, saveNoteDrawing, getNoteDrawingPreview, type ChatMessage, type GitOverview, type LibraryEntry, type LibrarySearchResult, type LibrarySummary, type LlmSettings, type McpConnectionConfig, type NoteChat, type NoteDocument, type NoteMetadata, type NoteSummary, type RecentLibrary, type RecentNote, type SourceEntry, type TaskDocument } from './desktop';
+import LibraryGitPanel from './LibraryGitPanel';
+import { useLibraryDocumentDrag } from './useLibraryDocumentDrag';
+import { chatWithNote, clearNoteChat, countNoteContext, createFlashcard, createFolder, createLibraryTag, createNote, createTask, deleteFolder, deleteNote, deleteTask, getFolderTaskPrefix, getGitOverview, getLibraryLinkTargets, getLibraryTags, getLibraryTemplates, getLibraryTree, getLlmModels, getLlmSettings, getMcpConnectionConfig, getNoteChat, getNoteSummaries, getRecentNotes, getStartupState, getWorkspaceSession, moveLibraryDocument, readNote, readTask, renameFolder, renameNote, renameTask, revealInFinder, saveLlmSettings, saveWorkspaceSession, setFolderTaskPrefix, summarizeNoteChat, testLlmConnection, updateFlashcard, writeNote, loadNoteDrawing, saveNoteDrawing, getNoteDrawingPreview, type ChatMessage, type GitOverview, type LibraryEntry, type LibrarySearchResult, type LibrarySummary, type LinkTarget, type LlmSettings, type McpConnectionConfig, type NoteChat, type NoteDocument, type NoteMetadata, type NoteSummary, type RecentLibrary, type RecentNote, type SourceEntry, type TaskDocument, type WorkspaceSession } from './desktop';
 
 const DrawingCanvas = lazy(() => import('./DrawingCanvas'));
 
@@ -50,7 +52,101 @@ const documentTitle = (content: string) => {
   return shortened.slice(0, shortened.lastIndexOf(' ')) || shortened;
 };
 
-const linkTargets = (summaries: NoteSummary[]): LinkTarget[] => summaries.map(note => ({ id: note.id, path: note.path, title: note.title }));
+const parentFolder = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')));
+
+type ContextMenuAction = { label: string; onClick?: () => void; submenu?: ContextMenuAction[] };
+
+function ContextMenu({ x, y, actions, onClose }: { x: number; y: number; actions: ContextMenuAction[]; onClose: () => void }) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const submenuRef = useRef<HTMLDivElement>(null);
+  const [activeSubmenu, setActiveSubmenu] = useState<number | null>(null);
+  const [position, setPosition] = useState({ left: x, top: y });
+  const [submenuSide, setSubmenuSide] = useState<'left' | 'right'>('right');
+  const [submenuTop, setSubmenuTop] = useState<number | null>(null);
+
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!menu) return;
+    const rect = menu.getBoundingClientRect();
+    setPosition({
+      left: Math.max(8, Math.min(x, window.innerWidth - rect.width - 8)),
+      top: Math.max(8, Math.min(y, window.innerHeight - rect.height - 8)),
+    });
+  }, [x, y, actions.length]);
+
+  useLayoutEffect(() => {
+    if (activeSubmenu === null || !menuRef.current || !submenuRef.current) return;
+    const menuRect = menuRef.current.getBoundingClientRect();
+    const submenuRect = submenuRef.current.getBoundingClientRect();
+    setSubmenuSide(menuRect.right + submenuRect.width + 8 <= window.innerWidth ? 'right' : 'left');
+    const correction = submenuRect.bottom > window.innerHeight - 8 ? window.innerHeight - 8 - submenuRect.bottom : submenuRect.top < 8 ? 8 - submenuRect.top : 0;
+    setSubmenuTop(-6 + correction);
+  }, [activeSubmenu]);
+
+  useEffect(() => {
+    menuRef.current?.querySelector<HTMLButtonElement>(':scope > .context-menu-item-wrap button')?.focus();
+  }, []);
+  useEffect(() => {
+    if (activeSubmenu === null) return;
+    submenuRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
+  }, [activeSubmenu]);
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      if (activeSubmenu !== null) {
+        menuRef.current?.querySelector<HTMLButtonElement>(`button[data-menu-index="${activeSubmenu}"]`)?.focus();
+        setActiveSubmenu(null);
+      } else onClose();
+    };
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
+  }, [activeSubmenu, onClose]);
+
+  const runAction = (action: ContextMenuAction) => { setActiveSubmenu(null); action.onClick?.(); onClose(); };
+  return <div
+    ref={menuRef}
+    className="context-menu"
+    role="menu"
+    aria-label="Library actions"
+    style={{ left: position.left, top: position.top }}
+    onKeyDown={event => {
+      if (event.key === 'ArrowRight') {
+        const index = Number((event.target as HTMLElement).dataset.menuIndex);
+        if (actions[index]?.submenu) { event.preventDefault(); setActiveSubmenu(index); }
+      }
+      if (event.key === 'ArrowLeft' && activeSubmenu !== null) {
+        event.preventDefault();
+        menuRef.current?.querySelector<HTMLButtonElement>(`button[data-menu-index="${activeSubmenu}"]`)?.focus();
+        setActiveSubmenu(null);
+      }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const current = event.target as HTMLElement;
+        const scope = current.closest('.context-submenu') ?? menuRef.current;
+        const selector = scope?.classList.contains('context-submenu') ? ':scope > button' : ':scope > .context-menu-item-wrap > button';
+        const buttons = [...(scope?.querySelectorAll<HTMLButtonElement>(selector) ?? [])];
+        const index = buttons.indexOf(current as HTMLButtonElement);
+        if (index >= 0 && buttons.length > 1) {
+          event.preventDefault();
+          buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+        }
+      }
+    }}
+  >
+    {actions.map((action, index) => action.label === '---' ? <div key={`separator-${index}`} className="context-menu-separator" role="separator" /> : <div className="context-menu-item-wrap" key={action.label}>
+      <button
+        type="button"
+        role="menuitem"
+        data-menu-index={index}
+        aria-haspopup={action.submenu ? 'menu' : undefined}
+        aria-expanded={action.submenu ? activeSubmenu === index : undefined}
+        onClick={() => action.submenu ? setActiveSubmenu(activeSubmenu === index ? null : index) : runAction(action)}
+        onKeyDown={event => { if (event.key === 'ArrowRight' && action.submenu) { event.preventDefault(); setActiveSubmenu(index); } }}
+      ><span>{action.label}</span>{action.submenu && <span className="context-menu-chevron" aria-hidden="true">›</span>}</button>
+      {action.submenu && activeSubmenu === index && <div ref={submenuRef} className={`context-menu context-submenu ${submenuSide}`} role="menu" style={submenuTop === null ? undefined : { top: submenuTop }} onMouseLeave={() => setActiveSubmenu(null)}>{action.submenu.map(item => <button key={item.label} type="button" role="menuitem" onClick={() => runAction(item)}>{item.label}</button>)}</div>}
+    </div>)}
+  </div>;
+}
 
 function NewItemPopover({ anchor, onNote, onTask, onFolder, onClose }: { anchor: HTMLElement | null; onNote: () => void; onTask: () => void; onFolder: () => void; onClose: () => void }) {
   const [position, setPosition] = useState({ top: 0, left: 0 });
@@ -70,25 +166,59 @@ function NewItemPopover({ anchor, onNote, onTask, onFolder, onClose }: { anchor:
     return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape); };
   }, [anchor, onClose]);
   return createPortal(<div ref={menuRef} className="new-item-popover" role="menu" style={{ top: position.top, left: position.left }}>
-    <button type="button" role="menuitem" onClick={onNote}><FileText size={15} /><span>New note</span></button>
-    <button type="button" role="menuitem" onClick={onTask}><ListChecks size={15} /><span>New task</span></button>
-    <button type="button" role="menuitem" onClick={onFolder}><FolderPlus size={15} /><span>New folder</span></button>
+    <button type="button" role="menuitem" onClick={onNote}><FileText size={15} /><span>Note</span></button>
+    <button type="button" role="menuitem" onClick={onTask}><ListChecks size={15} /><span>Task</span></button>
+    <button type="button" role="menuitem" onClick={onFolder}><FolderPlus size={15} /><span>Folder</span></button>
   </div>, document.body);
 }
 
-function Tree({ entries, activePath, activeFolder, onOpen, onFolder, onContext, onCreate, level = 0 }: { entries: LibraryEntry[]; activePath?: string; activeFolder: string; onOpen: (path: string, kind?: LibraryEntry['kind']) => void; onFolder: (path: string) => void; onContext: (event: React.MouseEvent, entry: LibraryEntry) => void; onCreate?: (parentPath: string, kind: 'note' | 'task' | 'folder') => void; level?: number }) {
-  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set());
-  const [createOpen, setCreateOpen] = useState<string | null>(null);
-  const [createAnchor, setCreateAnchor] = useState<HTMLElement | null>(null);
-  return <>{entries.map(entry => entry.kind === 'folder' ? (
-    <section className="tree-folder-group" key={entry.path}>
-      <div className={`tree-folder ${activeFolder === entry.path ? 'active' : ''}`} style={{ paddingLeft: 4 + level * 16 }} onContextMenu={event => onContext(event, entry)}><button className="tree-folder-toggle" aria-label={collapsedFolders.has(entry.path) ? `Expand ${entry.name}` : `Collapse ${entry.name}`} onClick={() => setCollapsedFolders(current => { const next = new Set(current); if (next.has(entry.path)) next.delete(entry.path); else next.add(entry.path); return next; })}><ChevronDown className={collapsedFolders.has(entry.path) ? 'collapsed' : ''} size={15} /></button><button className="tree-folder-name" onClick={() => onFolder(entry.path)}><FolderOpen size={16} /><span>{entry.name}</span></button><span className="tree-add-wrap"><button className="tree-add" aria-label={`Create in ${entry.name}`} title={`Create in ${entry.name}`} onClick={event => { setCreateOpen(current => current === entry.path ? null : entry.path); setCreateAnchor(event.currentTarget); }}><Plus size={14} /></button>{createOpen === entry.path && <NewItemPopover anchor={createAnchor} onNote={() => { onCreate ? onCreate(entry.path, 'note') : dispatchTreeCreate(entry.path, 'note'); setCreateOpen(null); }} onTask={() => { onCreate ? onCreate(entry.path, 'task') : dispatchTreeCreate(entry.path, 'task'); setCreateOpen(null); }} onFolder={() => { onCreate ? onCreate(entry.path, 'folder') : dispatchTreeCreate(entry.path, 'folder'); setCreateOpen(null); }} onClose={() => setCreateOpen(null)} />}</span></div>
-      {!collapsedFolders.has(entry.path) && <Tree entries={entry.children} activePath={activePath} activeFolder={activeFolder} onOpen={onOpen} onFolder={onFolder} onContext={onContext} onCreate={onCreate} level={level + 1} />}
-    </section>
-  ) : <button className={`tree-item ${activePath === entry.path ? 'active' : ''} ${entry.kind === 'task' ? 'task-entry' : ''}`} key={entry.path} style={{ paddingLeft: 12 + level * 16 }} onClick={() => { if (entry.kind === 'task') window.dispatchEvent(new CustomEvent('selarite-open-task', { detail: entry.path })); else onOpen(entry.path, entry.kind); }} onContextMenu={event => onContext(event, entry)}>{entry.kind === 'task' ? <ListChecks size={15} /> : <FileText size={15} />}<span>{entry.name}</span></button>)}</>;
+type TreeProps = {
+  entries: LibraryEntry[];
+  activePath?: string;
+  activeFolder: string;
+  dirtyPaths: Set<string>;
+  collapsedFolders: Set<string>;
+  dragSource: string | null;
+  dropTarget: string | null;
+  onToggleFolder: (path: string) => void;
+  onOpen: (path: string, kind: LibraryEntry['kind']) => void;
+  onFolder: (path: string) => void;
+  onContext: (event: React.MouseEvent, entry: LibraryEntry) => void;
+  level?: number;
+};
+
+function Tree({ entries, level = 0, ...props }: TreeProps) {
+  return <>{entries.map(entry => {
+    if (entry.kind !== 'folder') {
+      return <button
+        type="button"
+        className={`tree-item ${props.activePath === entry.path ? 'active' : ''} ${entry.kind === 'task' ? 'task-entry' : ''}`}
+        key={entry.path}
+        data-tree-document={entry.path}
+        data-drag-source={props.dragSource === entry.path || undefined}
+        style={{ paddingLeft: 12 + level * 16 }}
+        onClick={() => props.onOpen(entry.path, entry.kind)}
+        onContextMenu={event => props.onContext(event, entry)}
+      >{entry.kind === 'task' ? <ListChecks size={15} /> : <FileText size={15} />}<span>{entry.name}</span>{props.dirtyPaths.has(entry.path) && <span className="git-dirty-dot" aria-label="Changed file" />}</button>;
+    }
+    const collapsed = props.collapsedFolders.has(entry.path);
+    return <section className="tree-folder-group" key={entry.path}>
+      <div
+        className={`tree-folder ${props.activeFolder === entry.path ? 'active' : ''}`}
+        data-tree-folder={entry.path}
+        data-drop-target={props.dropTarget === entry.path || undefined}
+        style={{ paddingLeft: 4 + level * 16 }}
+        onContextMenu={event => props.onContext(event, entry)}
+      >
+        <button className="tree-folder-toggle" aria-label={collapsed ? `Expand ${entry.name}` : `Collapse ${entry.name}`} onClick={() => props.onToggleFolder(entry.path)}><ChevronDown className={collapsed ? 'collapsed' : ''} size={15} /></button>
+        <button className="tree-folder-name" onClick={() => props.onFolder(entry.path)}><FolderOpen size={16} /><span>{entry.name}</span></button>
+        {props.dirtyPaths.has(entry.path) && <span className="git-dirty-dot" aria-label="Changed files in folder" />}
+      </div>
+      {!collapsed && <Tree {...props} entries={entry.children} level={level + 1} />}
+    </section>;
+  })}</>;
 }
 
-const dispatchTreeCreate = (parentPath: string, kind: 'note' | 'task' | 'folder') => window.dispatchEvent(new CustomEvent('selarite-create', { detail: { parentPath, kind } }));
 const findTreeEntry = (entries: LibraryEntry[], path: string): LibraryEntry | undefined => entries.reduce<LibraryEntry | undefined>((found, entry) => found ?? (entry.path === path ? entry : entry.kind === 'folder' ? findTreeEntry(entry.children, path) : undefined), undefined);
 
 function NewNoteDialog({ templates, onCancel, onCreate }: { templates: string[]; onCancel: () => void; onCreate: (title: string, template: string) => void }) {
@@ -354,8 +484,8 @@ function NoteChatPanel({ libraryPath, document, onError }: { libraryPath: string
   </div>;
 }
 
-function NotePane({ document, session, split, orientation, toolbarVisible, linkTargets: targets, summaries, onChange, onOpenLink, onDraw, resolveDrawingPreview, onClose, onOrientation, onToggleToolbar, style }: { document: NoteDocument; session: number; split: boolean; orientation: 'vertical' | 'horizontal'; toolbarVisible: boolean; linkTargets: LinkTarget[]; summaries: NoteSummary[]; onChange: (content: string) => void; onOpenLink: (path: string) => void; onDraw: (request: DrawingRequest) => void; resolveDrawingPreview: (drawingId: string) => Promise<string>; onClose?: () => void; onOrientation?: (orientation: 'vertical' | 'horizontal') => void; onToggleToolbar?: () => void; style?: React.CSSProperties }) {
-  return <section className={`note-pane ${toolbarVisible ? '' : 'toolbar-hidden'}`} style={style}>{split && <header className="editor-pane-heading"><strong>{document.metadata.title || document.path.replace(/\.md$/, '')}</strong><span>{onToggleToolbar && <Button label={toolbarVisible ? 'Hide formatting toolbar' : 'Show formatting toolbar'} variant="ghost" size="sm" isIconOnly icon={toolbarVisible ? <PanelTopClose size={15} /> : <PanelTopOpen size={15} />} onClick={onToggleToolbar} />}{onOrientation && <><Button label="Split right" variant="ghost" size="sm" isIconOnly icon={<Columns2 size={15} />} onClick={() => onOrientation('vertical')} /><Button label="Split below" variant="ghost" size="sm" isIconOnly icon={<Rows3 size={15} />} onClick={() => onOrientation('horizontal')} /></>}{onClose && <Button label="Close split" variant="ghost" size="sm" isIconOnly icon={<X size={16} />} onClick={onClose} />}</span></header>}<MilkdownEditor key={session} content={document.content} notePath={document.path} resolveDrawingPreview={resolveDrawingPreview} onDraw={onDraw} linkTargets={targets} onChange={onChange} onOpenLink={id => { const target = targets.find(item => item.id === id); if (target) onOpenLink(target.path); }} /><section className="document-sources"><h2>Sources</h2>{document.metadata.sources.length ? <ul>{document.metadata.sources.map((item, index) => <li key={index}>{item.title || item.source}{item.title && item.source && ` ${item.source}`}</li>)}</ul> : <span>No sources</span>}<h2 className="subtopics-heading">Subtopics</h2>{document.metadata.subtopics.length ? <ul>{document.metadata.subtopics.map(id => { const target = summaries.find(summary => summary.id === id); return <li key={id}>{target ? <button className="document-subtopic" onClick={() => onOpenLink(target.path)}>{target.title}</button> : 'Missing note'}</li>; })}</ul> : <span>No subtopics</span>}</section></section>;
+function NotePane({ document, session, editorRef, split, orientation, toolbarVisible, linkTargets: targets, summaries, onChange, onOpenLink, onDraw, resolveDrawingPreview, onClose, onOrientation, onToggleToolbar, style }: { document: NoteDocument; session: number; editorRef: React.Ref<MilkdownHandle>; split: boolean; orientation: 'vertical' | 'horizontal'; toolbarVisible: boolean; linkTargets: LinkTarget[]; summaries: NoteSummary[]; onChange: (content: string) => void; onOpenLink: (target: LinkTarget) => void; onDraw: (request: DrawingRequest) => void; resolveDrawingPreview: (drawingId: string) => Promise<string>; onClose?: () => void; onOrientation?: (orientation: 'vertical' | 'horizontal') => void; onToggleToolbar?: () => void; style?: React.CSSProperties }) {
+  return <section className={`note-pane ${toolbarVisible ? '' : 'toolbar-hidden'}`} style={style}>{split && <header className="editor-pane-heading"><strong>{document.metadata.title || document.path.replace(/\.md$/, '')}</strong><span>{onToggleToolbar && <Button label={toolbarVisible ? 'Hide formatting toolbar' : 'Show formatting toolbar'} variant="ghost" size="sm" isIconOnly icon={toolbarVisible ? <PanelTopClose size={15} /> : <PanelTopOpen size={15} />} onClick={onToggleToolbar} />}{onOrientation && <><Button label="Split right" variant="ghost" size="sm" isIconOnly icon={<Columns2 size={15} />} onClick={() => onOrientation('vertical')} /><Button label="Split below" variant="ghost" size="sm" isIconOnly icon={<Rows3 size={15} />} onClick={() => onOrientation('horizontal')} /></>}{onClose && <Button label="Close split" variant="ghost" size="sm" isIconOnly icon={<X size={16} />} onClick={onClose} />}</span></header>}<MilkdownEditor key={session} ref={editorRef} content={document.content} notePath={document.path} resolveDrawingPreview={resolveDrawingPreview} onDraw={onDraw} linkTargets={targets} onChange={onChange} onOpenLink={onOpenLink} /><section className="document-sources"><h2>Sources</h2>{document.metadata.sources.length ? <ul>{document.metadata.sources.map((item, index) => <li key={index}>{item.title || item.source}{item.title && item.source && ` ${item.source}`}</li>)}</ul> : <span>No sources</span>}<h2 className="subtopics-heading">Subtopics</h2>{document.metadata.subtopics.length ? <ul>{document.metadata.subtopics.map(id => { const target = summaries.find(summary => summary.id === id); return <li key={id}>{target ? <button className="document-subtopic" onClick={() => onOpenLink({ ...target, kind: 'note' })}>{target.title}</button> : 'Missing note'}</li>; })}</ul> : <span>No subtopics</span>}</section></section>;
 }
 
 function FolderProperties({ libraryPath, folderPath, onClose, onSaved }: { libraryPath: string; folderPath: string; onClose: () => void; onSaved: () => void }) {
@@ -383,21 +513,32 @@ function FolderProperties({ libraryPath, folderPath, onClose, onSaved }: { libra
   return <div className="new-note-backdrop" role="presentation"><form className="new-note-dialog folder-properties-dialog" role="dialog" aria-label="Folder properties" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); onClose(); } }} onSubmit={event => { event.preventDefault(); void save(); }}><header><h1>Folder properties</h1><Button label="Close" variant="ghost" size="sm" isIconOnly icon={<X size={17} />} onClick={onClose} /></header><label><span>Task prefix</span><input aria-label="Task prefix" autoFocus value={value} placeholder="Inherited" onChange={event => setValue(event.target.value.replace(/[^a-z]/gi, '').slice(0, 12))} /><small>Clear to inherit from a parent. Preview: {previewPrefix}{sectionSuffix}-008</small></label>{error && <p className="workspace-error" role="alert">{error}</p>}<footer><Button label="Save" tooltip="Save" variant="primary" size="sm" isIconOnly icon={<Check size={16} />} type="submit" isDisabled={working || !loaded} /></footer></form></div>;
 }
 
+const noteSignature = (document: NoteDocument) =>
+  JSON.stringify({ content: document.content, metadata: { ...document.metadata, updated: '' } });
+
 function Workspace({ library }: { library: LibrarySummary }) {
   const [task, setTask] = useState<TaskDocument | null>(null);
   const tasksOpen = Boolean(task);
   const navigationRef = useRef(0);
+  const splitNavigationRef = useRef(0);
   const [libraryOpen, setLibraryOpen] = useState(true);
   const [recentOpen, setRecentOpen] = useState(true);
   const [panel, setPanel] = useState<Panel>('none');
   const [detailsTab, setDetailsTab] = useState<DetailsTab>('note');
   const [settingsTab, setSettingsTab] = useState<'git' | 'mcp' | 'llm'>('git');
-  const [gitTab, setGitTab] = useState<'changes' | 'history'>('changes');
   const [tree, setTree] = useState<LibraryEntry[]>([]);
   const [recentNotes, setRecentNotes] = useState<RecentNote[]>([]);
   const [noteSummaries, setNoteSummaries] = useState<NoteSummary[]>([]);
+  const [availableLinkTargets, setAvailableLinkTargets] = useState<LinkTarget[]>([]);
   const [activeFolder, setActiveFolder] = useState('');
   const [selectedEntry, setSelectedEntry] = useState<LibraryEntry | null>(null);
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set());
+  const sidebarRef = useRef<HTMLElement>(null);
+  const sidebarScrollTopRef = useRef(0);
+  const [sessionReady, setSessionReady] = useState(false);
+  const sessionSnapshotRef = useRef<WorkspaceSession | null>(null);
+  const submittedSessionRef = useRef<string | null>(null);
+  const scrollSaveTimer = useRef(0);
   const [templates, setTemplates] = useState<string[]>([]);
   const [libraryTags, setLibraryTags] = useState<string[]>([]);
   const [note, setNote] = useState<NoteDocument | null>(null);
@@ -411,6 +552,18 @@ function Workspace({ library }: { library: LibrarySummary }) {
   const documentAreaRef = useRef<HTMLElement>(null);
   const [rightPanelWidth, setRightPanelWidth] = useState(380);
   const [git, setGit] = useState<GitOverview | null>(null);
+  const savedNoteSignatures = useRef(new Map<string, string>());
+  const pendingNoteSaves = useRef(new Map<string, { signature: string; preserveFilename: boolean; result: Promise<NoteDocument> }>());
+  const primaryEditor = useRef<MilkdownHandle>(null);
+  const splitEditor = useRef<MilkdownHandle>(null);
+  const treeRefreshRequest = useRef(0);
+  const taskWrites = useRef(new Set<Promise<TaskDocument>>());
+  const movingRef = useRef(false);
+  const [moving, setMoving] = useState(false);
+  const [revealPath, setRevealPath] = useState<string | null>(null);
+  const openNotes = useRef({ note, splitNote });
+  useLayoutEffect(() => { openNotes.current = { note, splitNote }; }, [note, splitNote]);
+  const gitRefreshRequest = useRef(0);
   const [mcpConfig, setMcpConfig] = useState<McpConnectionConfig | null>(null);
   const [newNoteOpen, setNewNoteOpen] = useState(false);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
@@ -422,6 +575,7 @@ function Workspace({ library }: { library: LibrarySummary }) {
   const [folderProperties, setFolderProperties] = useState<string | null>(null);
   const [taskFocusRequest, setTaskFocusRequest] = useState<TaskFocusRequest | null>(null);
   const [fileAction, setFileAction] = useState<FileAction | null>(null);
+  const fileActionWorking = useRef(false);
   const [reviewScope, setReviewScope] = useState<ReviewScope | null>(null);
   const [flashcardDraft, setFlashcardDraft] = useState<FlashcardDraft | null>(null);
   const [pendingFlashcardAction, setPendingFlashcardAction] = useState<PendingFlashcardAction | null>(null);
@@ -429,10 +583,9 @@ function Workspace({ library }: { library: LibrarySummary }) {
   const [flashcardRefreshVersion, setFlashcardRefreshVersion] = useState(0);
   const [drawing, setDrawing] = useState<{ request: DrawingRequest; notePath: string; scene: string | null; previousPanel: Panel } | null>(null);
   const flashcardDirty = flashcardDraft ? isFlashcardDraftDirty(flashcardDraft) : false;
-  const availableLinkTargets = linkTargets(noteSummaries);
   const resolveDrawingPreview = useCallback((notePath: string, drawingId: string) => getNoteDrawingPreview(library.path, notePath, drawingId), [library.path]);
   const beginDrawing = useCallback(async (notePath: string, request: DrawingRequest) => {
-    if (!note || (note.path !== notePath && splitNote?.path !== notePath)) return;
+    if (movingRef.current || !note || (note.path !== notePath && splitNote?.path !== notePath)) return;
     const navigation = navigationRef.current;
     try {
       const loaded = request.existing ? await loadNoteDrawing(library.path, notePath, request.drawingId) : null;
@@ -450,6 +603,7 @@ function Workspace({ library }: { library: LibrarySummary }) {
       const markdown = await drawing.request.commit(saved.src);
       if (markdown !== undefined) {
         const persisted = await writeNote(library.path, active.path, markdown, active.metadata);
+        savedNoteSignatures.current.set(persisted.path, noteSignature(persisted));
         setNote(current => current?.path === active.path ? persisted : current);
         setSplitNote(current => current?.path === active.path ? persisted : current);
         if (persisted.path !== active.path) return;
@@ -460,45 +614,168 @@ function Workspace({ library }: { library: LibrarySummary }) {
     } catch (reason) { setError(String(reason)); }
   }, [drawing, library.path, note, splitNote]);
   const cancelDrawing = useCallback(() => { if (!drawing) return; setDrawing(null); setPanel(drawing.previousPanel); }, [drawing]);
-  const refreshTree = useCallback(async () => { const [nextTree, nextRecent, nextSummaries] = await Promise.all([getLibraryTree(library.path), getRecentNotes(library.path), getNoteSummaries(library.path)]); setTree(nextTree); setRecentNotes(nextRecent); setNoteSummaries(nextSummaries); }, [library.path]);
-  const refreshGit = useCallback(async () => setGit(await getGitOverview(library.path)), [library.path]);
-  const saveNote = useCallback(async (document: NoteDocument) => {
-    const title = documentTitle(document.content);
-    const updatedDocument = title && title !== document.metadata.title ? { ...document, metadata: { ...document.metadata, title } } : document;
-    const saved = await writeNote(library.path, updatedDocument.path, updatedDocument.content, updatedDocument.metadata);
-    if (saved.path !== document.path) {
-      setNote(current => current?.path === document.path ? saved : current);
-      setSplitNote(current => current?.path === document.path ? saved : current);
-      await refreshTree();
-    }
-    if (panel === 'settings' && settingsTab === 'git') await refreshGit();
-  }, [library.path, panel, refreshGit, refreshTree, settingsTab]);
+  const refreshTree = useCallback(async () => {
+    const request = ++treeRefreshRequest.current;
+    const [nextTree, nextRecent, nextSummaries, nextTargets] = await Promise.all([
+      getLibraryTree(library.path),
+      getRecentNotes(library.path),
+      getNoteSummaries(library.path),
+      getLibraryLinkTargets(library.path).catch(reason => {
+        if (request === treeRefreshRequest.current) setError(String(reason));
+        return null;
+      }),
+    ]);
+    if (request !== treeRefreshRequest.current) return;
+    setTree(nextTree);
+    setRecentNotes(nextRecent);
+    setNoteSummaries(nextSummaries);
+    if (nextTargets) setAvailableLinkTargets(nextTargets);
+  }, [library.path]);
+  const refreshGit = useCallback(async (next?: GitOverview) => {
+    const request = ++gitRefreshRequest.current;
+    const overview = next ?? await getGitOverview(library.path);
+    if (request === gitRefreshRequest.current) setGit(overview);
+  }, [library.path]);
 
-  useEffect(() => { void Promise.all([refreshTree(), getLibraryTemplates(library.path).then(setTemplates), getLibraryTags(library.path).then(setLibraryTags)]).catch(reason => setError(String(reason))); }, [library.path, refreshTree]);
-  useEffect(() => {
-    const onTreeCreate = (event: Event) => {
-      const detail = (event as CustomEvent<{ parentPath: string; kind: 'note' | 'task' | 'folder' }>).detail;
-      if (!detail) return;
-      setNewItemParent(detail.parentPath);
-      if (detail.kind === 'note') setNewNoteOpen(true);
-      else if (detail.kind === 'task') setNewTaskOpen(true);
-      else setFileAction({ kind: 'folder', parentPath: detail.parentPath });
+  const saveNote = useCallback((document: NoteDocument, preserveFilename = false) => {
+    const signature = noteSignature(document);
+    const previous = pendingNoteSaves.current.get(document.path);
+    if (previous?.signature === signature && previous.preserveFilename === preserveFilename) return previous.result;
+    const result = (previous?.result.catch(() => document) ?? Promise.resolve(document)).then(async lastSaved => {
+      const path = lastSaved.path;
+      if (savedNoteSignatures.current.get(path) === signature) return lastSaved;
+      const title = documentTitle(document.content);
+      const metadata = title && title !== document.metadata.title ? { ...document.metadata, title } : document.metadata;
+      const saved = await writeNote(library.path, path, document.content, metadata, preserveFilename);
+      savedNoteSignatures.current.set(saved.path, noteSignature(saved));
+      if (saved.path !== path) {
+        savedNoteSignatures.current.delete(path);
+        const adoptPath = (current: NoteDocument | null) => {
+          if (!current || current.path !== path) return current;
+          return noteSignature(current) === signature ? saved : { ...current, path: saved.path };
+        };
+        setNote(adoptPath);
+        setSplitNote(adoptPath);
+        setSelectedEntry(current => current?.path === path ? { ...current, path: saved.path, name: saved.metadata.title } : current);
+        setFlashcardDraft(current => current?.notePath === path ? { ...current, notePath: saved.path } : current);
+        if (!movingRef.current) void refreshTree().catch(reason => setError(String(reason)));
+      }
+      if (!movingRef.current) void refreshGit().catch(reason => setError(String(reason)));
+      return saved;
+    });
+    const pending = { signature, preserveFilename, result };
+    pendingNoteSaves.current.set(document.path, pending);
+    const forget = () => {
+      if (pendingNoteSaves.current.get(document.path) === pending) pendingNoteSaves.current.delete(document.path);
     };
-    window.addEventListener('selarite-create', onTreeCreate);
-    return () => window.removeEventListener('selarite-create', onTreeCreate);
+    void result.then(forget, forget);
+    return result;
+  }, [library.path, refreshGit, refreshTree]);
+
+  const reportAutosaveError = useCallback((reason: unknown) => {
+    if (!movingRef.current) setError(String(reason));
   }, []);
+
+  async function saveOpenNotes() {
+    if (movingRef.current) throw new Error('Wait for the document move to finish.');
+    if (note) await saveNote(note);
+    if (splitNote) await saveNote(splitNote);
+  }
+
   useEffect(() => {
-    const onTaskOpen = (event: Event) => { const path = (event as CustomEvent<string>).detail; if (path) void openTask(path); };
-    window.addEventListener('selarite-open-task', onTaskOpen);
-    return () => window.removeEventListener('selarite-open-task', onTaskOpen);
-  }, [task, flashcardDirty]);
+    let active = true;
+    const readSession = getWorkspaceSession(library.path).catch(reason => {
+      if (active) setError(String(reason));
+      return null;
+    });
+    void Promise.all([getLibraryTree(library.path), readSession])
+      .then(async ([nextTree, session]) => {
+        if (!active) return;
+        setTree(nextTree);
+        if (!session) return;
+        setCollapsedFolders(new Set(session.collapsedFolders));
+        sidebarScrollTopRef.current = session.sidebarScrollTop;
+        submittedSessionRef.current = JSON.stringify(session);
+        const selected = session.selectedPath && findTreeEntry(nextTree, session.selectedPath);
+        if (selected) {
+          setSelectedEntry(selected);
+          setActiveFolder(selected.kind === 'folder' ? selected.path : selected.path.split('/').slice(0, -1).join('/'));
+        }
+        const primary = session.openPrimary && findTreeEntry(nextTree, session.openPrimary.path);
+        if (primary && primary.kind === session.openPrimary?.kind) {
+          if (primary.kind === 'task') await loadTask(primary.path, true);
+          if (primary.kind === 'note') await loadNote(primary.path, true);
+        }
+      })
+      .catch(reason => { if (active) setError(String(reason)); })
+      .finally(() => { if (active) setSessionReady(true); });
+    return () => { active = false; };
+  }, [library.path]);
   useEffect(() => {
-    const syncExternal = () => { if (!document.hidden) void refreshTree().catch(reason => setError(String(reason))); };
+    void Promise.all([refreshTree(), refreshGit(), getLibraryTemplates(library.path), getLibraryTags(library.path)])
+      .then(([_tree, _git, nextTemplates, nextTags]) => { setTemplates(nextTemplates); setLibraryTags(nextTags); })
+      .catch(reason => setError(String(reason)));
+  }, [library.path, refreshGit, refreshTree]);
+  const persistSession = useCallback(() => {
+    window.clearTimeout(scrollSaveTimer.current);
+    if (!sessionSnapshotRef.current) return;
+    const session = { ...sessionSnapshotRef.current, sidebarScrollTop: sidebarScrollTopRef.current };
+    const serialized = JSON.stringify(session);
+    if (serialized === submittedSessionRef.current) return;
+    submittedSessionRef.current = serialized;
+    void saveWorkspaceSession(library.path, session).catch(reason => {
+      if (submittedSessionRef.current === serialized) submittedSessionRef.current = null;
+      setError(String(reason));
+    });
+  }, [library.path]);
+  const selectedPath = selectedEntry?.path ?? null;
+  const taskPath = task?.path;
+  const notePath = note?.path;
+  useLayoutEffect(() => {
+    if (!sessionReady) return;
+    sessionSnapshotRef.current = {
+      collapsedFolders: [...collapsedFolders],
+      selectedPath,
+      openPrimary: taskPath ? { kind: 'task', path: taskPath } : notePath ? { kind: 'note', path: notePath } : null,
+      sidebarScrollTop: sidebarScrollTopRef.current,
+    };
+    persistSession();
+  }, [collapsedFolders, notePath, persistSession, selectedPath, sessionReady, taskPath]);
+  useLayoutEffect(() => {
+    if (sessionReady && sidebarRef.current) sidebarRef.current.scrollTop = sidebarScrollTopRef.current;
+  }, [libraryOpen, sessionReady]);
+  useEffect(() => {
+    const persistWhenHidden = () => { if (document.hidden) persistSession(); };
+    document.addEventListener('visibilitychange', persistWhenHidden);
+    window.addEventListener('pagehide', persistSession);
+    return () => {
+      document.removeEventListener('visibilitychange', persistWhenHidden);
+      window.removeEventListener('pagehide', persistSession);
+      persistSession();
+    };
+  }, [persistSession]);
+  const handleSidebarScroll = () => {
+    const sidebar = sidebarRef.current;
+    if (!sidebar) return;
+    sidebarScrollTopRef.current = sidebar.scrollTop;
+    window.clearTimeout(scrollSaveTimer.current);
+    scrollSaveTimer.current = window.setTimeout(persistSession, 250);
+  };
+  useEffect(() => {
+    const syncExternal = () => {
+      if (!document.hidden && !movingRef.current) {
+        void Promise.all([refreshTree(), refreshGit()]).catch(reason => setError(String(reason)));
+      }
+    };
     window.addEventListener('focus', syncExternal);
     document.addEventListener('visibilitychange', syncExternal);
     const timer = window.setInterval(syncExternal, 4000);
-    return () => { window.removeEventListener('focus', syncExternal); document.removeEventListener('visibilitychange', syncExternal); window.clearInterval(timer); };
-  }, [refreshTree]);
+    return () => {
+      window.removeEventListener('focus', syncExternal);
+      document.removeEventListener('visibilitychange', syncExternal);
+      window.clearInterval(timer);
+    };
+  }, [refreshTree, refreshGit]);
   useEffect(() => { if (panel === 'settings' && settingsTab === 'git') void refreshGit().catch(reason => setError(String(reason))); }, [panel, refreshGit, settingsTab]);
   useEffect(() => { if (panel === 'settings' && settingsTab === 'mcp') void getMcpConnectionConfig(library.path).then(setMcpConfig).catch(reason => setError(String(reason))); }, [library.path, panel, settingsTab]);
   useEffect(() => {
@@ -510,51 +787,66 @@ function Workspace({ library }: { library: LibrarySummary }) {
     return () => window.removeEventListener('mousedown', closeOnOutsideClick);
   }, [contextEntry]);
   useEffect(() => {
-    if (!note) return;
-    const timer = window.setTimeout(() => void saveNote(note).catch(reason => setError(String(reason))), 500);
+    if (!note || moving) return;
+    if (savedNoteSignatures.current.get(note.path) === noteSignature(note)) return;
+    const timer = window.setTimeout(() => {
+      if (!movingRef.current) void saveNote(note).catch(reportAutosaveError);
+    }, 500);
     return () => window.clearTimeout(timer);
-  }, [note, saveNote]);
+  }, [moving, note, reportAutosaveError, saveNote]);
   useEffect(() => {
-    if (!splitNote) return;
-    const timer = window.setTimeout(() => void saveNote(splitNote).catch(reason => setError(String(reason))), 500);
+    if (!splitNote || moving) return;
+    if (savedNoteSignatures.current.get(splitNote.path) === noteSignature(splitNote)) return;
+    const timer = window.setTimeout(() => {
+      if (!movingRef.current) void saveNote(splitNote).catch(reportAutosaveError);
+    }, 500);
     return () => window.clearTimeout(timer);
-  }, [splitNote, saveNote]);
+  }, [moving, reportAutosaveError, splitNote, saveNote]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 's' || !note || task) return;
       event.preventDefault();
-      void saveNote(note).catch(reason => setError(String(reason)));
-      if (splitNote) void saveNote(splitNote).catch(reason => setError(String(reason)));
+      if (movingRef.current) return;
+      void saveNote(note).catch(reportAutosaveError);
+      if (splitNote) void saveNote(splitNote).catch(reportAutosaveError);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [note, saveNote, splitNote, task]);
+  }, [note, reportAutosaveError, saveNote, splitNote, task]);
 
-  const loadNote = async (path: string) => {
+  const loadNote = async (path: string, restoring = false) => {
+    if (movingRef.current) return;
     const request = ++navigationRef.current;
     if (drawing) { setPanel(drawing.previousPanel); setDrawing(null); }
-    setSelectedEntry({ path, name: path.split('/').pop()?.replace(/\.md$/, '') ?? 'Untitled', kind: 'note', children: [] });
-    setActiveFolder(path.split('/').slice(0, -1).join('/'));
+    if (!restoring) {
+      setSelectedEntry({ path, name: path.split('/').pop()?.replace(/\.md$/, '') ?? 'Untitled', kind: 'note', children: [] });
+      setActiveFolder(path.split('/').slice(0, -1).join('/'));
+    }
     setTask(null);
     if (note?.path === path) return;
     try {
       const loaded = await readNote(library.path, path);
       if (request !== navigationRef.current) return;
       setNote(loaded);
+      savedNoteSignatures.current.set(loaded.path, noteSignature(loaded));
       setEditorSession(current => current + 1);
-    } catch (reason) { if (request === navigationRef.current) setError(String(reason)); }
+    } catch (reason) { if (request === navigationRef.current && !restoring) setError(String(reason)); }
   };
-  const loadTask = async (path: string) => {
+  const loadTask = async (path: string, restoring = false) => {
+    if (movingRef.current) return;
     const request = ++navigationRef.current;
     if (drawing) { setPanel(drawing.previousPanel); setDrawing(null); }
-    setSelectedEntry({ path, name: path.split('/').pop()?.replace(/\.md$/, '') ?? 'Untitled', kind: 'task', children: [] });
-    setActiveFolder(path.split('/').slice(0, -1).join('/'));
-    try { const loaded = await readTask(library.path, path); if (request !== navigationRef.current) return; setTask(loaded); setSelectedEntry(current => current?.path === path ? { ...current, name: loaded.title } : current); } catch (reason) { if (request === navigationRef.current) setError(String(reason)); }
+    if (!restoring) {
+      setSelectedEntry({ path, name: path.split('/').pop()?.replace(/\.md$/, '') ?? 'Untitled', kind: 'task', children: [] });
+      setActiveFolder(path.split('/').slice(0, -1).join('/'));
+    }
+    try { const loaded = await readTask(library.path, path); if (request !== navigationRef.current) return; setTask(loaded); if (!restoring) setSelectedEntry(current => current?.path === path ? { ...current, name: loaded.title } : current); } catch (reason) { if (request === navigationRef.current && !restoring) setError(String(reason)); }
   };
   const openNote = async (path: string, kind?: LibraryEntry['kind']) => {
+    if (movingRef.current) return;
     if (kind === 'task') { await openTask(path); return; }
-    if (note?.path === path && !task) return;
+    if (note?.path === path && !task) { await loadNote(path); return; }
     if (flashcardDirty) {
       setPendingFlashcardAction({ kind: 'note', path });
       return;
@@ -564,9 +856,14 @@ function Workspace({ library }: { library: LibrarySummary }) {
     await loadNote(path);
   };
   const openTask = async (path: string, preserveFocus = false, focusRequest?: TaskFocusRequest) => {
+    if (movingRef.current) return;
     if (!preserveFocus) setTaskFocusRequest(null);
     if (focusRequest) setTaskFocusRequest(focusRequest);
-    if (task?.path === path) return;
+    if (task?.path === path) {
+      setSelectedEntry({ path, name: task.title, kind: 'task', children: [] });
+      setActiveFolder(parentFolder(path));
+      return;
+    }
     if (flashcardDirty) { setPendingFlashcardAction({ kind: 'task', path, focusRequest }); return; }
     setFlashcardDraft(null); setPendingFlashcardAction(null); await loadTask(path);
   };
@@ -578,7 +875,25 @@ function Workspace({ library }: { library: LibrarySummary }) {
   };
   const openEntry = (path: string, kind: LibraryEntry['kind']) => { if (kind === 'task') void openTask(path); else if (kind === 'note') void openNote(path); };
   const openPath = async (path: string) => { const entry = findTreeEntry(tree, path); if (entry?.kind === 'task') await openTask(path); else await openNote(path, entry?.kind); };
-  const openInSplit = async (path: string) => { if (path === note?.path) return; try { setSplitNote(await readNote(library.path, path)); setPrimaryToolbarVisible(false); setSplitToolbarVisible(false); setSplitSession(current => current + 1); } catch (reason) { setError(String(reason)); } };
+  const openInSplit = async (path: string) => {
+    if (movingRef.current || path === note?.path || path === splitNote?.path) return;
+    const request = ++splitNavigationRef.current;
+    try {
+      const loaded = await readNote(library.path, path);
+      if (request !== splitNavigationRef.current) return;
+      savedNoteSignatures.current.set(loaded.path, noteSignature(loaded));
+      setSplitNote(loaded);
+      setPrimaryToolbarVisible(false);
+      setSplitToolbarVisible(false);
+      setSplitSession(current => current + 1);
+    } catch (reason) {
+      if (request === splitNavigationRef.current) setError(String(reason));
+    }
+  };
+  const openDocumentLink = (target: LinkTarget) => {
+    if (target.kind === 'task') void openTask(target.path);
+    else void openInSplit(target.path);
+  };
   const startSplitResize = (event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault();
     const area = documentAreaRef.current;
@@ -599,8 +914,31 @@ function Workspace({ library }: { library: LibrarySummary }) {
     window.addEventListener('pointermove', updateRatio);
     window.addEventListener('pointerup', stopResize, { once: true });
   };
-  const performCreateNewNote = async (title: string, template: string, parentPath = activeFolder) => { try { const created = await createNote(library.path, parentPath, title, template); setTask(null); setNote(created); setSelectedEntry({ path: created.path, name: created.metadata.title, kind: 'note', children: [] }); setActiveFolder(parentPath); setEditorSession(current => current + 1); setNewNoteOpen(false); await refreshTree(); if (panel === 'settings' && settingsTab === 'git') await refreshGit(); } catch (reason) { setError(String(reason)); } };
-  const performCreateNewTask = async (title: string, parentPath = activeFolder) => { try { const created = await createTask(library.path, parentPath, title); setNewTaskOpen(false); await refreshTree(); await loadTask(created.path); } catch (reason) { setError(String(reason)); } };
+  const performFileAction = async (action: () => Promise<void>) => {
+    if (fileActionWorking.current || movingRef.current) return;
+    fileActionWorking.current = true;
+    try { await action(); }
+    catch (reason) { setError(String(reason)); }
+    finally { fileActionWorking.current = false; }
+  };
+  const performCreateNewNote = (title: string, template: string, parentPath = activeFolder) => performFileAction(async () => {
+    const created = await createNote(library.path, parentPath, title, template);
+    savedNoteSignatures.current.set(created.path, noteSignature(created));
+    setTask(null);
+    setNote(created);
+    setSelectedEntry({ path: created.path, name: created.metadata.title, kind: 'note', children: [] });
+    setActiveFolder(parentPath);
+    setEditorSession(current => current + 1);
+    setNewNoteOpen(false);
+    await refreshTree();
+    if (panel === 'settings' && settingsTab === 'git') await refreshGit();
+  });
+  const performCreateNewTask = (title: string, parentPath = activeFolder) => performFileAction(async () => {
+    const created = await createTask(library.path, parentPath, title);
+    setNewTaskOpen(false);
+    await refreshTree();
+    await loadTask(created.path);
+  });
   const continueFlashcardAction = (action: PendingFlashcardAction, savedRevision?: number, savedNotePath?: string) => {
     setPendingFlashcardAction(null);
     if (action.kind === 'draft') {
@@ -676,7 +1014,32 @@ function Workspace({ library }: { library: LibrarySummary }) {
   };
   const openContext = (event: React.MouseEvent, entry: LibraryEntry) => { event.preventDefault(); setContextEntry({ entry, x: event.clientX, y: event.clientY }); };
   const closeContext = () => setContextEntry(null);
-  const submitFileAction = async (name?: string) => {
+  const contextActions = (entry: LibraryEntry): ContextMenuAction[] => {
+    const reveal = () => { void revealInFinder(library.path, entry.path).catch(reason => setError(String(reason))); };
+    const rename = () => setFileAction({ kind: entry.kind === 'folder' ? 'renameFolder' : 'rename', entry });
+    const remove = () => setFileAction({ kind: 'delete', entry });
+    if (entry.kind === 'folder') {
+      const create = (kind: 'note' | 'task' | 'folder') => {
+        setNewItemParent(entry.path);
+        if (kind === 'note') setNewNoteOpen(true);
+        if (kind === 'task') setNewTaskOpen(true);
+        if (kind === 'folder') setFileAction({ kind: 'folder', parentPath: entry.path });
+      };
+      return [
+        { label: 'New', submenu: [{ label: 'Note', onClick: () => create('note') }, { label: 'Task', onClick: () => create('task') }, { label: 'Folder', onClick: () => create('folder') }] },
+        { label: 'Manage', submenu: [{ label: 'Rename', onClick: rename }, { label: 'Delete', onClick: remove }] },
+        { label: '---', onClick: () => undefined },
+        { label: 'Review flashcards', onClick: () => setReviewScope({ kind: 'folder', path: entry.path, label: entry.name }) },
+        { label: 'Reveal in Finder', onClick: reveal },
+        { label: 'Folder Properties', onClick: () => setFolderProperties(entry.path) },
+      ];
+    }
+    return [
+      { label: 'Manage', submenu: [{ label: 'Rename', onClick: rename }, { label: 'Delete', onClick: remove }] },
+      { label: 'Reveal in Finder', onClick: reveal },
+    ];
+  };
+  const submitFileAction = (name?: string) => performFileAction(async () => {
     if (!fileAction) return;
     try {
       if (fileAction.kind === 'rename' && fileAction.entry) {
@@ -695,11 +1058,14 @@ function Workspace({ library }: { library: LibrarySummary }) {
         setSplitNote(current => current && current.path.startsWith(`${sourcePath}/`) ? { ...current, path: replacePrefix(current.path) } : current);
         setTask(current => current && current.path.startsWith(`${sourcePath}/`) ? { ...current, path: replacePrefix(current.path) } : current);
         setActiveFolder(current => replacePrefix(current));
+        setCollapsedFolders(current => new Set([...current].map(replacePrefix)));
         setSelectedEntry({ ...fileAction.entry, path, name: path.split('/').pop() ?? fileAction.entry.name });
       }
       if (fileAction.kind === 'delete' && fileAction.entry) {
         if (fileAction.entry.kind === 'folder') {
-          await deleteFolder(library.path, fileAction.entry.path);
+          const removedFolder = fileAction.entry.path;
+          await deleteFolder(library.path, removedFolder);
+          setCollapsedFolders(current => new Set([...current].filter(path => path !== removedFolder && !path.startsWith(`${removedFolder}/`))));
           if (note?.path.startsWith(`${fileAction.entry.path}/`)) setNote(null);
           if (splitNote?.path.startsWith(`${fileAction.entry.path}/`)) setSplitNote(null);
           if (task?.path.startsWith(`${fileAction.entry.path}/`)) setTask(null);
@@ -715,8 +1081,133 @@ function Workspace({ library }: { library: LibrarySummary }) {
       }
       if (fileAction.kind === 'folder') setActiveFolder(await createFolder(library.path, fileAction.parentPath ?? '', name ?? ''));
       await refreshTree();
-    } catch (reason) { setError(String(reason)); } finally { setFileAction(null); }
+    } finally { setFileAction(null); }
+  });
+
+  const writeTask = useCallback((write: () => Promise<TaskDocument>) => {
+    if (movingRef.current) return Promise.reject(new Error('Wait for the document move to finish.'));
+    const pending = write();
+    taskWrites.current.add(pending);
+    const forget = () => taskWrites.current.delete(pending);
+    void pending.then(forget, forget);
+    return pending;
+  }, []);
+
+  const moveDocument = async (sourcePath: string, destinationFolder: string) => {
+    if (movingRef.current || fileActionWorking.current || !sessionReady || drawing || flashcardWorking || fileAction || newNoteOpen || newTaskOpen) return;
+    const entry = findTreeEntry(tree, sourcePath);
+    if (!entry || entry.kind === 'folder' || parentFolder(sourcePath) === destinationFolder) return;
+    movingRef.current = true;
+    ++navigationRef.current;
+    ++splitNavigationRef.current;
+    flushSync(() => setMoving(true));
+    setError(null);
+    try {
+      const snapshot = (document: NoteDocument | null, editor: MilkdownHandle | null) => {
+        const content = editor?.getEditedMarkdown();
+        return document && content !== undefined ? { ...document, content } : document;
+      };
+      const primary = snapshot(openNotes.current.note, primaryEditor.current);
+      const split = snapshot(openNotes.current.splitNote, splitEditor.current);
+      // Keep edits visible if saving or moving fails before the editors reload.
+      setNote(primary);
+      setSplitNote(split);
+      const otherSaves = [...pendingNoteSaves.current]
+        .filter(([path]) => path !== primary?.path && path !== split?.path)
+        .map(([, pending]) => pending.result);
+      const [savedPrimary, savedSplit] = await Promise.all([
+        primary ? saveNote(primary, true) : null,
+        split ? saveNote(split, true) : null,
+        Promise.all(otherSaves),
+        Promise.all(taskWrites.current),
+      ]).catch(reason => { throw new Error(`Could not save pending changes before moving. ${String(reason)}`); });
+      const savedSource = primary?.path === sourcePath ? savedPrimary : split?.path === sourcePath ? savedSplit : null;
+      const diskSource = savedSource?.path ?? sourcePath;
+      const moved = await moveLibraryDocument(library.path, diskSource, destinationFolder);
+      const relocate = (path: string) => path === diskSource || path === sourcePath ? moved.path : path;
+      const changed = new Set(moved.changedDocuments);
+      setAvailableLinkTargets(current => current.map(target => ({ ...target, path: relocate(target.path) })));
+      const reloadNote = (document: NoteDocument | null) => {
+        if (!document) return null;
+        const path = relocate(document.path);
+        return path !== document.path || changed.has(path) ? readNote(library.path, path) : document;
+      };
+      const taskDestination = task ? relocate(task.path) : null;
+      const [primaryResult, splitResult, taskResult, treeResult, gitResult] = await Promise.allSettled([
+        reloadNote(savedPrimary),
+        reloadNote(savedSplit),
+        task && taskDestination && (taskDestination !== task.path || changed.has(taskDestination)) ? readTask(library.path, taskDestination) : undefined,
+        refreshTree(),
+        refreshGit(),
+      ]);
+      const failures = [primaryResult, splitResult, taskResult, treeResult, gitResult].flatMap(result =>
+        result.status === 'rejected' ? [String(result.reason)] : []);
+
+      const adoptNote = (
+        loaded: PromiseSettledResult<NoteDocument | null>,
+        previous: NoteDocument | null,
+        setDocument: React.Dispatch<React.SetStateAction<NoteDocument | null>>,
+        setSession: React.Dispatch<React.SetStateAction<number>>,
+      ) => {
+        if (loaded.status === 'rejected') { setDocument(null); return; }
+        const document = loaded.value;
+        if (!document) return;
+        savedNoteSignatures.current.set(document.path, noteSignature(document));
+        setDocument(document);
+        if (document.content !== previous?.content) setSession(current => current + 1);
+      };
+      savedNoteSignatures.current.delete(diskSource);
+      adoptNote(primaryResult, primary, setNote, setEditorSession);
+      adoptNote(splitResult, split, setSplitNote, setSplitSession);
+      if (taskResult.status === 'fulfilled' && taskResult.value) setTask(taskResult.value);
+      if (taskResult.status === 'rejected') setTask(null);
+      setSelectedEntry({ ...entry, path: moved.path, name: moved.path.split('/').pop()?.replace(/\.md$/i, '') ?? entry.name });
+      setActiveFolder(destinationFolder);
+      setFlashcardDraft(current => current ? { ...current, notePath: relocate(current.notePath) } : current);
+      setPendingFlashcardAction(current => {
+        if (current?.kind === 'draft') return { ...current, draft: { ...current.draft, notePath: relocate(current.draft.notePath) } };
+        if (current?.kind === 'note') return { ...current, path: relocate(current.path) };
+        if (current?.kind === 'task') {
+          const focusRequest = current.focusRequest;
+          return {
+            ...current, path: relocate(current.path),
+            focusRequest: focusRequest && { ...focusRequest, documentPath: relocate(focusRequest.documentPath) },
+          };
+        }
+        return current;
+      });
+      setTaskFocusRequest(current => current ? { ...current, documentPath: relocate(current.documentPath) } : current);
+      setCollapsedFolders(current => {
+        const next = new Set(current);
+        for (let path = destinationFolder; path; path = parentFolder(path)) next.delete(path);
+        return next;
+      });
+      setRevealPath(moved.path);
+      if (failures.length) setError(`Moved the document, but could not refresh the workspace. ${failures.join(' ')}`);
+    } catch (reason) {
+      setError(String(reason));
+      void Promise.all([refreshTree(), refreshGit()]).catch(() => {});
+    } finally {
+      movingRef.current = false;
+      setMoving(false);
+    }
   };
+  const { dragSource, dropTarget, startDrag } = useLibraryDocumentDrag(
+    (source, folder) => void moveDocument(source, folder),
+    folder => setCollapsedFolders(current => {
+      if (!current.has(folder)) return current;
+      const next = new Set(current);
+      next.delete(folder);
+      return next;
+    }),
+  );
+  useLayoutEffect(() => {
+    if (!revealPath || moving) return;
+    const row = sidebarRef.current?.querySelector(`[data-tree-document="${CSS.escape(revealPath)}"]`);
+    if (!row) return;
+    row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    setRevealPath(null);
+  }, [collapsedFolders, moving, revealPath, tree]);
 
   const breadcrumbTaskPath = tasksOpen && selectedEntry?.kind === 'task'
     ? selectedEntry.path
@@ -727,28 +1218,118 @@ function Workspace({ library }: { library: LibrarySummary }) {
     setTask((current) => current?.path === next.path && current.revision !== next.revision ? next : current);
   }, []);
   const taskProgress = task ? getTaskProgress(task.sections) : null;
+  const gitStatus = !git ? 'unknown' : git.changes.length > 0 ? 'changed' : 'clean';
+  const gitSettingsLabel = {
+    unknown: 'Open Git settings (status unavailable)',
+    changed: 'Open Git settings (uncommitted changes)',
+    clean: 'Open Git settings (no uncommitted changes)',
+  }[gitStatus];
+  const positionRootCreateTooltip = () => {
+    if (CSS.supports('(anchor-name: --button) and (position-area: top)')) return;
+    const anchor = rootCreateAnchor.current;
+    if (!anchor) return;
+    const { left, width, top } = anchor.getBoundingClientRect();
+    anchor.style.setProperty('--create-tooltip-x', `${left + width / 2}px`);
+    anchor.style.setProperty('--create-tooltip-y', `${top - 4}px`);
+  };
+  const dirtyPaths = new Set<string>();
+  for (const change of git?.changes ?? []) {
+    for (const path of [change.path, change.oldPath]) {
+      if (!path) continue;
+      dirtyPaths.add(path);
+      for (let boundary = path.lastIndexOf('/'); boundary > 0; boundary = path.lastIndexOf('/', boundary - 1)) {
+        dirtyPaths.add(path.slice(0, boundary));
+      }
+    }
+  }
 
   return <main className="app-shell">
-    <header className="topbar" inert={drawing ? true : undefined}>
+    <header className="topbar" inert={moving || Boolean(drawing) || undefined}>
       <Button label={libraryOpen ? 'Hide library' : 'Show library'} variant="ghost" size="sm" isIconOnly icon={libraryOpen ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />} onClick={() => setLibraryOpen(value => !value)} />
-      <nav className="breadcrumb" aria-label="Current file path"><span>{library.displayName}</span>{selectedEntry?.path && selectedEntry.path.split('/').map((part, index) => <Fragment key={`${part}-${index}`}><span>/</span><strong>{part.replace(/\.md$/, '')}</strong></Fragment>)}{breadcrumbTaskPath === task?.path && taskProgress && taskProgress.total > 0 && <span className="breadcrumb-progress" title={`${overallProgressLabel}: ${taskProgress.done}/${taskProgress.total} (${taskProgress.percent}%)`} aria-label={`${overallProgressLabel}: ${taskProgress.done}/${taskProgress.total} (${taskProgress.percent}%)`}><span>{`${taskProgress.done}/${taskProgress.total} · ${taskProgress.percent}%`}</span><progress value={taskProgress.done} max={taskProgress.total} aria-label={overallProgressLabel} /></span>}{breadcrumbTaskPath === task?.path && task && <TaskRunUsage items={task.sections.flatMap(section => section.items)} locale={breadcrumbLocale} className="breadcrumb-run-totals" />}</nav>
+      <nav className="breadcrumb" aria-label="Current file path">
+        <span className="breadcrumb-library-name">{library.displayName}</span>
+        <button
+          type="button"
+          className="library-git-status"
+          data-status={gitStatus}
+          aria-label={gitSettingsLabel}
+          title={gitSettingsLabel}
+          onClick={() => { setSettingsTab('git'); setPanel('settings'); }}
+        />
+        {selectedEntry?.path && selectedEntry.path.split('/').map((part, index) => <Fragment key={`${part}-${index}`}><span>/</span><strong>{part.replace(/\.md$/, '')}</strong></Fragment>)}{breadcrumbTaskPath === task?.path && taskProgress && taskProgress.total > 0 && <span className="breadcrumb-progress" title={`${overallProgressLabel}: ${taskProgress.done}/${taskProgress.total} (${taskProgress.percent}%)`} aria-label={`${overallProgressLabel}: ${taskProgress.done}/${taskProgress.total} (${taskProgress.percent}%)`}><span>{`${taskProgress.done}/${taskProgress.total} · ${taskProgress.percent}%`}</span><progress value={taskProgress.done} max={taskProgress.total} aria-label={overallProgressLabel} /></span>}{breadcrumbTaskPath === task?.path && task && <TaskRunUsage items={task.sections.flatMap(section => section.items)} locale={breadcrumbLocale} className="breadcrumb-run-totals" />}
+      </nav>
       <div className="topbar-actions"><Button label="Show note panel" variant="ghost" size="sm" isIconOnly icon={<PanelRightOpen size={18} />} isDisabled={!note || tasksOpen} onClick={() => openPanel('details')} /><Button label="Settings" tooltip="Settings" variant="ghost" size="sm" isIconOnly icon={<SettingsIcon size={18} />} onClick={() => openPanel('settings')} /></div>
     </header>
     <section className="workspace">
-      {libraryOpen && <aside className="library" aria-label="Library" inert={drawing ? true : undefined}>
-        <LibrarySearch libraryPath={library.path} locale={breadcrumbLocale} onOpen={openSearchResult} />
-        <div className="library-heading"><span>{library.displayName}</span><span className="library-create" ref={rootCreateAnchor}><Button label="Create in library root" tooltip="Create in library root" variant="ghost" size="sm" isIconOnly icon={<Plus size={17} />} onClick={() => setNewItemPopover(current => current === 'root' ? null : 'root')} />{newItemPopover === 'root' && <NewItemPopover anchor={rootCreateAnchor.current} onNote={() => { setNewItemParent(''); setNewNoteOpen(true); setNewItemPopover(null); }} onTask={() => { setNewItemParent(''); setNewTaskOpen(true); setNewItemPopover(null); }} onFolder={() => { setFileAction({ kind: 'folder', parentPath: '' }); setNewItemPopover(null); }} onClose={() => setNewItemPopover(null)} />}</span></div>
-        <section className="file-tree-section"><div className="tree">{tree.length ? <Tree entries={tree} activePath={selectedEntry?.path} activeFolder={activeFolder} onOpen={path => void openNote(path)} onFolder={path => { setActiveFolder(path); setSelectedEntry({ path, name: path.split('/').pop() ?? '', kind: 'folder', children: [] }); }} onContext={openContext} /> : <div className="empty-tree">No files yet</div>}</div><section className="recent-notes"><button className="section-toggle" type="button" onClick={() => setRecentOpen(value => !value)}><ChevronDown className={recentOpen ? '' : 'collapsed'} size={13} />Recent</button>{recentOpen && recentNotes.map(item => <button key={item.path} type="button" onClick={() => void openNote(item.path)}><FileText size={13} />{item.name}</button>)}</section></section>
+      {libraryOpen && <aside
+        ref={sidebarRef}
+        className="library"
+        aria-label="Library"
+        aria-busy={moving || undefined}
+        inert={moving || Boolean(drawing) || undefined}
+        data-tree-dragging={dragSource !== null || undefined}
+        onPointerDown={event => { if (sessionReady && !movingRef.current && !fileActionWorking.current && !flashcardWorking) startDrag(event); }}
+        onScroll={() => { positionRootCreateTooltip(); handleSidebarScroll(); }}
+      >
+        <div className="library-toolbar">
+          <LibrarySearch libraryPath={library.path} locale={breadcrumbLocale} onOpen={openSearchResult} />
+          <span className="library-create" ref={rootCreateAnchor}>
+            <Button
+              label="Create in library root"
+              tooltip="Create in library root"
+              variant="ghost"
+              size="sm"
+              isIconOnly
+              icon={<Plus size={17} />}
+              onMouseEnter={positionRootCreateTooltip}
+              onFocus={positionRootCreateTooltip}
+              onClick={() => setNewItemPopover(current => current === 'root' ? null : 'root')}
+            />
+            {newItemPopover === 'root' && <NewItemPopover
+              anchor={rootCreateAnchor.current}
+              onNote={() => { setNewItemParent(''); setNewNoteOpen(true); setNewItemPopover(null); }}
+              onTask={() => { setNewItemParent(''); setNewTaskOpen(true); setNewItemPopover(null); }}
+              onFolder={() => { setFileAction({ kind: 'folder', parentPath: '' }); setNewItemPopover(null); }}
+              onClose={() => setNewItemPopover(null)}
+            />}
+          </span>
+          {dragSource !== null && <div
+            className="tree-root-drop"
+            data-tree-folder=""
+            data-drop-target={dropTarget === '' || undefined}
+            data-drop-disabled={!parentFolder(dragSource) || undefined}
+          ><FolderOpen size={15} />Library root</div>}
+        </div>
+        <section className="file-tree-section">
+          <div className="tree">{tree.length ? <Tree
+            entries={tree}
+            dirtyPaths={dirtyPaths}
+            collapsedFolders={collapsedFolders}
+            dragSource={dragSource}
+            dropTarget={dropTarget}
+            activePath={selectedEntry?.path}
+            activeFolder={activeFolder}
+            onToggleFolder={path => setCollapsedFolders(current => {
+              const next = new Set(current);
+              if (next.has(path)) next.delete(path);
+              else next.add(path);
+              return next;
+            })}
+            onOpen={openEntry}
+            onFolder={path => { navigationRef.current += 1; setActiveFolder(path); setSelectedEntry({ path, name: path.split('/').pop() ?? '', kind: 'folder', children: [] }); }}
+            onContext={openContext}
+          /> : <div className="empty-tree">No files yet</div>}</div>
+          <section className="recent-notes"><button className="section-toggle" type="button" onClick={() => setRecentOpen(value => !value)}><ChevronDown className={recentOpen ? '' : 'collapsed'} size={13} />Recent</button>{recentOpen && recentNotes.map(item => <button key={item.path} type="button" onClick={() => void openNote(item.path)}><FileText size={13} />{item.name}</button>)}</section>
+        </section>
       </aside>}
-      {tasksOpen ? <TaskWorkspace path={library.path} taskPath={task?.path} focusRequest={taskFocusRequest?.documentPath === task?.path ? taskFocusRequest : null} onSnapshot={handleTaskSnapshot} onFocusConsumed={token => setTaskFocusRequest(current => current?.token === token ? null : current)} /> : <section className="document-column"><section className={`document-area ${splitNote ? `split ${splitOrientation}` : ''}`} ref={documentAreaRef} aria-label="Note editor" inert={drawing ? true : undefined}>{note ? <><NotePane document={note} session={editorSession} split={Boolean(splitNote)} orientation={splitOrientation} toolbarVisible={splitNote ? primaryToolbarVisible : true} style={splitNote ? { flex: `0 0 ${splitRatio}%` } : undefined} linkTargets={availableLinkTargets.filter(target => target.id !== note.metadata.id)} summaries={noteSummaries} onChange={content => setNote(current => current ? { ...current, content } : current)} onOpenLink={path => void openInSplit(path)} onDraw={request => void beginDrawing(note.path, request)} resolveDrawingPreview={drawingId => resolveDrawingPreview(note.path, drawingId)} onOrientation={setSplitOrientation} onToggleToolbar={() => setPrimaryToolbarVisible(current => !current)} />{splitNote && <><div className="split-divider" role="separator" aria-label="Resize editors" aria-orientation={splitOrientation === 'vertical' ? 'vertical' : 'horizontal'} onPointerDown={startSplitResize} /><NotePane document={splitNote} session={splitSession} split orientation={splitOrientation} toolbarVisible={splitToolbarVisible} linkTargets={availableLinkTargets.filter(target => target.id !== splitNote.metadata.id)} summaries={noteSummaries} onChange={content => setSplitNote(current => current ? { ...current, content } : current)} onOpenLink={path => void openInSplit(path)} onDraw={request => void beginDrawing(splitNote.path, request)} resolveDrawingPreview={drawingId => resolveDrawingPreview(splitNote.path, drawingId)} onClose={() => { setSplitNote(null); setPrimaryToolbarVisible(true); }} onOrientation={setSplitOrientation} onToggleToolbar={() => setSplitToolbarVisible(current => !current)} /></>}</> : <div className="blank-document"><FileText size={28} /><strong>Open a note or create one</strong></div>}</section>{drawing && <div className="drawing-stage"><Suspense fallback={<div className="drawing-loading">Loading canvas…</div>}><DrawingCanvas initialScene={drawing.scene} onSave={async (scene: string, svg: string) => { await finishDrawing(scene, svg); }} onCancel={cancelDrawing} /></Suspense></div>}{flashcardDraft && <FlashcardEditorDock draft={flashcardDraft} working={flashcardWorking} confirmNavigation={Boolean(pendingFlashcardAction)} onChange={setFlashcardDraft} onSave={() => void saveFlashcardDraft()} onClose={requestCloseFlashcardEditor} onDiscard={discardFlashcardChanges} onKeepEditing={() => { setPendingFlashcardAction(null); setTaskFocusRequest(null); }} />}</section>}
-      {!tasksOpen && panel === 'details' && <><div className="right-panel-resizer" onPointerDown={startPanelResize} /><aside className="right-panel details-panel" style={{ width: rightPanelWidth, flexBasis: rightPanelWidth }}><div className="panel-tabs"><button className={detailsTab === 'note' ? 'selected' : ''} onClick={() => setDetailsTab('note')}>Note</button><button className={detailsTab === 'cards' ? 'selected' : ''} onClick={() => setDetailsTab('cards')}>Flashcards</button><button className={detailsTab === 'chat' ? 'selected' : ''} onClick={() => setDetailsTab('chat')}>Chat</button></div>{note && detailsTab === 'note' && <NoteDetails key={note.path} metadata={note.metadata} libraryPath={library.path} tags={libraryTags} summaries={noteSummaries} notePath={note.path} onTags={setLibraryTags} onSave={updateCurrentMetadata} />}{note && detailsTab === 'cards' && <FlashcardsPanel key={note.path} libraryPath={library.path} notePath={note.path} refreshVersion={flashcardRefreshVersion} onEdit={requestFlashcardDraft} onStudy={() => setReviewScope({ kind: 'note', path: note.path, label: note.metadata.title })} onError={setError} />}{note && detailsTab === 'chat' && <NoteChatPanel key={note.path} libraryPath={library.path} document={note} onError={setError} />}</aside></>}
-      {panel === 'settings' && <><div className="right-panel-resizer" onPointerDown={startPanelResize} /><aside className="right-panel settings-panel" style={{ width: rightPanelWidth, flexBasis: rightPanelWidth }}><div className="panel-heading"><span>Settings</span><Button label="Close" variant="ghost" size="sm" isIconOnly icon={<X size={17} />} onClick={() => setPanel('none')} /></div><div className="panel-tabs"><button className={settingsTab === 'git' ? 'selected' : ''} onClick={() => setSettingsTab('git')}>Git</button><button className={settingsTab === 'mcp' ? 'selected' : ''} onClick={() => setSettingsTab('mcp')}>MCP</button><button className={settingsTab === 'llm' ? 'selected' : ''} onClick={() => setSettingsTab('llm')}>LLM</button></div>{settingsTab === 'git' ? <><div className="git-tabs panel-tabs"><button className={gitTab === 'changes' ? 'selected' : ''} onClick={() => setGitTab('changes')}>Changes</button><button className={gitTab === 'history' ? 'selected' : ''} onClick={() => setGitTab('history')}>History</button></div>{gitTab === 'changes' ? <div className="git-content">{git?.changes.length ? git.changes.map(change => <button className="git-change" key={change.path} onClick={() => void openPath(change.path)}><b>{change.status || 'M'}</b>{change.path}</button>) : <div className="empty-state"><GitBranch size={25} /><strong>No changes to commit</strong></div>}</div> : <div className="history">{git?.commits.length ? git.commits.map(commit => <article className="commit" key={commit.id}><strong>{commit.summary}</strong><span>{commit.authoredAt} · {commit.id}</span></article>) : <div className="empty-state"><GitBranch size={25} /><strong>No commits yet</strong></div>}</div>}</> : settingsTab === 'mcp' ? <McpSettings library={library} config={mcpConfig} /> : <LlmSettingsPanel onError={setError} />}</aside></>}
+      {task ? <TaskWorkspace path={library.path} document={task} moving={moving} onWrite={writeTask} focusRequest={taskFocusRequest?.documentPath === task?.path ? taskFocusRequest : null} onSnapshot={handleTaskSnapshot} onFocusConsumed={token => setTaskFocusRequest(current => current?.token === token ? null : current)} /> : <section className="document-column" inert={moving || undefined}><section className={`document-area ${splitNote ? `split ${splitOrientation}` : ''}`} ref={documentAreaRef} aria-label="Note editor" inert={drawing ? true : undefined}>{note ? <><NotePane document={note} session={editorSession} editorRef={primaryEditor} split={Boolean(splitNote)} orientation={splitOrientation} toolbarVisible={splitNote ? primaryToolbarVisible : true} style={splitNote ? { flex: `0 0 ${splitRatio}%` } : undefined} linkTargets={availableLinkTargets.filter(target => target.kind !== 'note' || target.path !== note.path)} summaries={noteSummaries} onChange={content => { if (!movingRef.current) setNote(current => current ? { ...current, content } : current); }} onOpenLink={openDocumentLink} onDraw={request => void beginDrawing(note.path, request)} resolveDrawingPreview={drawingId => resolveDrawingPreview(note.path, drawingId)} onOrientation={setSplitOrientation} onToggleToolbar={() => setPrimaryToolbarVisible(current => !current)} />{splitNote && <><div className="split-divider" role="separator" aria-label="Resize editors" aria-orientation={splitOrientation === 'vertical' ? 'vertical' : 'horizontal'} onPointerDown={startSplitResize} /><NotePane document={splitNote} session={splitSession} editorRef={splitEditor} split orientation={splitOrientation} toolbarVisible={splitToolbarVisible} linkTargets={availableLinkTargets.filter(target => target.kind !== 'note' || target.path !== splitNote.path)} summaries={noteSummaries} onChange={content => { if (!movingRef.current) setSplitNote(current => current ? { ...current, content } : current); }} onOpenLink={openDocumentLink} onDraw={request => void beginDrawing(splitNote.path, request)} resolveDrawingPreview={drawingId => resolveDrawingPreview(splitNote.path, drawingId)} onClose={() => { ++splitNavigationRef.current; setSplitNote(null); setPrimaryToolbarVisible(true); }} onOrientation={setSplitOrientation} onToggleToolbar={() => setSplitToolbarVisible(current => !current)} /></>}</> : <div className="blank-document"><FileText size={28} /><strong>Open a note or create one</strong></div>}</section>{drawing && <div className="drawing-stage"><Suspense fallback={<div className="drawing-loading">Loading canvas…</div>}><DrawingCanvas initialScene={drawing.scene} onSave={async (scene: string, svg: string) => { await finishDrawing(scene, svg); }} onCancel={cancelDrawing} /></Suspense></div>}{flashcardDraft && <FlashcardEditorDock draft={flashcardDraft} working={flashcardWorking} confirmNavigation={Boolean(pendingFlashcardAction)} onChange={setFlashcardDraft} onSave={() => void saveFlashcardDraft()} onClose={requestCloseFlashcardEditor} onDiscard={discardFlashcardChanges} onKeepEditing={() => { setPendingFlashcardAction(null); setTaskFocusRequest(null); }} />}</section>}
+      {!tasksOpen && panel === 'details' && <><div className="right-panel-resizer" onPointerDown={startPanelResize} /><aside className="right-panel details-panel" inert={moving || undefined} style={{ width: rightPanelWidth, flexBasis: rightPanelWidth }}><div className="panel-tabs"><button className={detailsTab === 'note' ? 'selected' : ''} onClick={() => setDetailsTab('note')}>Note</button><button className={detailsTab === 'cards' ? 'selected' : ''} onClick={() => setDetailsTab('cards')}>Flashcards</button><button className={detailsTab === 'chat' ? 'selected' : ''} onClick={() => setDetailsTab('chat')}>Chat</button></div>{note && detailsTab === 'note' && <NoteDetails key={note.path} metadata={note.metadata} libraryPath={library.path} tags={libraryTags} summaries={noteSummaries} notePath={note.path} onTags={setLibraryTags} onSave={updateCurrentMetadata} />}{note && detailsTab === 'cards' && <FlashcardsPanel key={note.path} libraryPath={library.path} notePath={note.path} refreshVersion={flashcardRefreshVersion} onEdit={requestFlashcardDraft} onStudy={() => setReviewScope({ kind: 'note', path: note.path, label: note.metadata.title })} onError={setError} />}{note && detailsTab === 'chat' && <NoteChatPanel key={note.path} libraryPath={library.path} document={note} onError={setError} />}</aside></>}
+      {panel === 'settings' && <><div className="right-panel-resizer" onPointerDown={startPanelResize} /><aside className={`right-panel settings-panel ${settingsTab === 'git' ? 'git-settings-panel' : ''}`} inert={moving || undefined} style={{ width: rightPanelWidth, flexBasis: rightPanelWidth }}><div className="panel-heading"><span>Settings</span><Button label="Close" variant="ghost" size="sm" isIconOnly icon={<X size={17} />} onClick={() => setPanel('none')} /></div><div className="panel-tabs"><button className={settingsTab === 'git' ? 'selected' : ''} onClick={() => setSettingsTab('git')}>Git</button><button className={settingsTab === 'mcp' ? 'selected' : ''} onClick={() => setSettingsTab('mcp')}>MCP</button><button className={settingsTab === 'llm' ? 'selected' : ''} onClick={() => setSettingsTab('llm')}>LLM</button></div>{settingsTab === 'git' ? <LibraryGitPanel libraryPath={library.path} git={git} onRefresh={refreshGit} onError={reason => setError(String(reason))} beforeCommit={saveOpenNotes} /> : settingsTab === 'mcp' ? <McpSettings library={library} config={mcpConfig} /> : <LlmSettingsPanel onError={setError} />}</aside></>}
     </section>
     {newNoteOpen && <NewNoteDialog templates={templates} onCancel={() => setNewNoteOpen(false)} onCreate={(title, template) => void createNewNote(title, template, newItemParent)} />}
     {newTaskOpen && <NewTaskDialog onCancel={() => setNewTaskOpen(false)} onCreate={title => void createNewTask(title, newItemParent)} />}
     {fileAction && <FileActionDialog action={fileAction} onCancel={() => setFileAction(null)} onSubmit={name => void submitFileAction(name)} />}
-    {contextEntry && <div className="context-menu" style={{ left: contextEntry.x, top: contextEntry.y }}>{contextEntry.entry.kind === 'note' && <><button onClick={() => { setFileAction({ kind: 'rename', entry: contextEntry.entry }); closeContext(); }}>Rename</button><button onClick={() => { setFileAction({ kind: 'delete', entry: contextEntry.entry }); closeContext(); }}>Delete</button></>}{contextEntry.entry.kind === 'folder' && <><button onClick={() => { setFolderProperties(contextEntry.entry.path); closeContext(); }}>Folder properties</button><button onClick={() => { setReviewScope({ kind: 'folder', path: contextEntry.entry.path, label: contextEntry.entry.name }); closeContext(); }}>Review flashcards</button><button onClick={() => { setActiveFolder(contextEntry.entry.path); setNewNoteOpen(true); closeContext(); }}>New note</button><button onClick={() => { setFileAction({ kind: 'renameFolder', entry: contextEntry.entry }); closeContext(); }}>Rename folder</button><button onClick={() => { setFileAction({ kind: 'delete', entry: contextEntry.entry }); closeContext(); }}>Delete folder</button></>}<button onClick={() => { setFileAction({ kind: 'folder', parentPath: contextEntry.entry.kind === 'folder' ? contextEntry.entry.path : contextEntry.entry.path.split('/').slice(0, -1).join('/') }); closeContext(); }}>New folder</button><button onClick={() => { void revealInFinder(library.path, contextEntry.entry.path).catch(reason => setError(String(reason))); closeContext(); }}>Reveal in Finder</button></div>}
-    {contextEntry?.entry.kind === 'task' && <div className="context-menu" style={{ left: contextEntry.x, top: contextEntry.y }}><button onClick={() => { setFileAction({ kind: 'rename', entry: contextEntry.entry }); closeContext(); }}>Rename</button><button onClick={() => { setFileAction({ kind: 'delete', entry: contextEntry.entry }); closeContext(); }}>Delete</button></div>}
+    {contextEntry && <ContextMenu x={contextEntry.x} y={contextEntry.y} actions={contextActions(contextEntry.entry)} onClose={closeContext} />}
     {reviewScope && <ReviewSession libraryPath={library.path} scope={reviewScope} onClose={() => setReviewScope(null)} onError={setError} />}
     {folderProperties && <FolderProperties libraryPath={library.path} folderPath={folderProperties} onClose={() => setFolderProperties(null)} onSaved={() => { void refreshTree(); if (task?.path.startsWith(`${folderProperties}/`) || task?.path === `${folderProperties}.md`) void loadTask(task.path); }} />}
     {error && <div className="workspace-error" role="alert">{error}<button onClick={() => setError(null)} aria-label="Close error"><X size={15} /></button></div>}
@@ -762,5 +1343,5 @@ export default function App() {
   useEffect(() => { void getStartupState().then(state => { setActiveLibrary(state.activeLibrary); setRecentLibraries(state.recentLibraries); }).finally(() => setLoaded(true)); }, []);
   if (!loaded) return <main className="app-shell" />;
   if (!activeLibrary) return <LibraryChooser recentLibraries={recentLibraries} onOpen={setActiveLibrary} />;
-  return <Workspace library={activeLibrary} />;
+  return <Workspace key={activeLibrary.path} library={activeLibrary} />;
 }

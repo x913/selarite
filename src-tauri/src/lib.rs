@@ -1,6 +1,8 @@
 mod tasks;
+mod documents;
 mod search;
 mod drawing;
+mod git;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -28,6 +30,7 @@ const INDEX_IGNORE_RULE: &str = ".selarite/index.json";
 const FLASHCARDS_DIRECTORY: &str = "flashcards";
 const FLASHCARD_FORMAT_VERSION: u32 = 1;
 const LLM_SETTINGS_FILE: &str = "llm.json";
+const WORKSPACE_SESSIONS_FILE: &str = "workspace-sessions.json";
 
 const BLANK_TEMPLATE: &str = "";
 const STUDY_TOPIC_TEMPLATE: &str = r#"## In brief
@@ -135,6 +138,28 @@ struct StartupState {
     recent_libraries: Vec<RecentLibrary>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspacePrimary {
+    kind: String,
+    path: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceSession {
+    collapsed_folders: Vec<String>,
+    selected_path: Option<String>,
+    open_primary: Option<WorkspacePrimary>,
+    sidebar_scroll_top: f64,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceSessions {
+    libraries: HashMap<String, WorkspaceSession>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LibraryEntry {
@@ -210,29 +235,6 @@ struct IndexedNote {
     tags: Vec<String>,
     brief: String,
     subtopics: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct GitChange {
-    path: String,
-    status: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct GitCommit {
-    id: String,
-    summary: String,
-    authored_at: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct GitOverview {
-    changes: Vec<GitChange>,
-    commits: Vec<GitCommit>,
-    diff: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -398,6 +400,49 @@ fn save_preferences(app: &AppHandle, preferences: &Preferences) -> Result<(), St
         .map_err(|error| format!("Could not encode Selarite preferences: {error}"))?;
     fs::write(preferences_path(app)?, body)
         .map_err(|error| format!("Could not save Selarite preferences: {error}"))
+}
+
+fn workspace_sessions_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let directory = app.path().app_config_dir().map_err(|error| {
+        format!("Could not locate the Selarite configuration directory: {error}")
+    })?;
+    fs::create_dir_all(&directory).map_err(|error| {
+        format!("Could not create the Selarite configuration directory: {error}")
+    })?;
+    Ok(directory.join(WORKSPACE_SESSIONS_FILE))
+}
+
+fn load_workspace_sessions(app: &AppHandle) -> Result<WorkspaceSessions, String> {
+    let path = workspace_sessions_path(app)?;
+    if !path.exists() {
+        return Ok(WorkspaceSessions::default());
+    }
+    let contents = fs::read_to_string(&path)
+        .map_err(|error| format!("Could not read Selarite workspace sessions: {error}"))?;
+    Ok(serde_json::from_str(&contents).unwrap_or_default())
+}
+
+fn save_workspace_sessions(app: &AppHandle, sessions: &WorkspaceSessions) -> Result<(), String> {
+    let body = serde_json::to_string_pretty(sessions)
+        .map_err(|error| format!("Could not encode Selarite workspace sessions: {error}"))?;
+    let path = workspace_sessions_path(app)?;
+    let temporary = path.with_file_name(format!(".{}.tmp", Uuid::new_v4()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|error| format!("Could not create workspace session temporary file: {error}"))?;
+    let result = file
+        .write_all(body.as_bytes())
+        .and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(error) = result.and_then(|_| fs::rename(&temporary, &path)) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!(
+            "Could not save Selarite workspace sessions: {error}"
+        ));
+    }
+    Ok(())
 }
 
 fn llm_settings_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -950,6 +995,46 @@ fn move_file_no_replace(source: &Path, target: &Path) -> Result<(), String> {
     fs::remove_file(source).map_err(|error| format!("Could not rename note: {error}"))
 }
 
+fn same_filename_entry(source: &Path, target: &Path) -> Result<bool, String> {
+    let io = |error| format!("Could not check the note filename: {error}");
+    if !fs::symlink_metadata(source).map_err(io)?.is_file()
+        || !fs::symlink_metadata(target).map_err(io)?.is_file()
+        || !same_file::is_same_file(source, target).map_err(io)?
+    {
+        return Ok(false);
+    }
+    let directory = source.parent().ok_or("The note has no parent folder.")?;
+    let mut has_source = false;
+    let mut has_target = false;
+    for entry in fs::read_dir(directory).map_err(io)? {
+        let name = entry.map_err(io)?.file_name();
+        has_source |= Some(name.as_os_str()) == source.file_name();
+        has_target |= Some(name.as_os_str()) == target.file_name();
+    }
+    // Distinct hard-link entries can share an inode, too.
+    Ok(!(has_source && has_target))
+}
+
+fn rename_note_case(source: &Path, target: &Path) -> Result<(), String> {
+    let source_chat = source.with_extension("chat.json");
+    let target_chat = target.with_extension("chat.json");
+    let has_chat = source_chat.exists();
+    if has_chat && target_chat.exists() && !same_filename_entry(&source_chat, &target_chat)? {
+        return Err("A conversation with this name already exists in this folder.".into());
+    }
+    fs::rename(source, target).map_err(|error| format!("Could not rename note: {error}"))?;
+    if has_chat {
+        if let Err(error) = fs::rename(&source_chat, &target_chat) {
+            let rollback = fs::rename(target, source);
+            return Err(match rollback {
+                Ok(()) => format!("Could not rename the note's conversation: {error}"),
+                Err(rollback) => format!("Could not rename the note's conversation: {error}. Could not restore the previous note filename: {rollback}"),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn run_git(path: &Path, arguments: &[&str]) -> Result<(), String> {
     let output = Command::new("git")
         .current_dir(path)
@@ -959,25 +1044,6 @@ fn run_git(path: &Path, arguments: &[&str]) -> Result<(), String> {
 
     if output.status.success() {
         return Ok(());
-    }
-
-    let error = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    Err(if error.is_empty() {
-        "Git could not complete the operation.".to_owned()
-    } else {
-        error
-    })
-}
-
-fn git_output(path: &Path, arguments: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .current_dir(path)
-        .args(arguments)
-        .output()
-        .map_err(|error| format!("Could not run Git: {error}"))?;
-
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
 
     let error = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -1098,6 +1164,7 @@ pub(crate) fn library_root(path: &str) -> Result<PathBuf, String> {
     if inspection.kind != "valid" {
         return Err("This is not a Selarite library.".to_owned());
     }
+    let _lock = tasks::with_task_lock(&root)?;
     ensure_library_index(&root)?;
     Ok(root)
 }
@@ -1182,6 +1249,18 @@ fn strip_legacy_sources_section(content: &str) -> String {
     result.join("\n").trim_end().to_owned()
 }
 
+fn note_frontmatter(content: &str) -> Option<(&str, &str)> {
+    let (_, rest) = content.split_once('\n').filter(|(opening, _)| opening.trim_end_matches('\r') == "---")?;
+    let mut length = 0;
+    for line in rest.split_inclusive('\n') {
+        if line.trim_end_matches(['\r', '\n']) == "---" {
+            return Some((&rest[..length], &rest[length + line.len()..]));
+        }
+        length += line.len();
+    }
+    None
+}
+
 fn parse_note(content: &str, fallback_title: &str) -> NoteDocument {
     let fallback = || NoteMetadata {
         id: String::new(),
@@ -1192,21 +1271,13 @@ fn parse_note(content: &str, fallback_title: &str) -> NoteDocument {
         created: String::new(),
         updated: String::new(),
     };
-    if !content.starts_with("---\n") {
-        return NoteDocument {
-            path: String::new(),
-            content: content.to_owned(),
-            metadata: fallback(),
-        };
-    }
-    let Some(end) = content[4..].find("\n---\n") else {
+    let Some((header, body)) = note_frontmatter(content) else {
         return NoteDocument {
             path: String::new(),
             content: content.to_owned(),
             metadata: fallback(),
         };
     };
-    let header = &content[4..4 + end];
     let mut metadata = fallback();
     for line in header.lines() {
         let Some((key, value)) = line.split_once(':') else {
@@ -1223,7 +1294,7 @@ fn parse_note(content: &str, fallback_title: &str) -> NoteDocument {
             _ => {}
         }
     }
-    let body = strip_legacy_sources_section(&content[4 + end + 5..]);
+    let body = strip_legacy_sources_section(body);
     NoteDocument {
         path: String::new(),
         content: body,
@@ -1317,12 +1388,9 @@ fn indexed_note(note: &NoteDocument) -> IndexedNote {
 fn write_library_index(root: &Path, index: &LibraryIndex) -> Result<(), String> {
     fs::create_dir_all(root.join(SELARITE_DIRECTORY))
         .map_err(|error| format!("Could not create the Selarite data directory: {error}"))?;
-    fs::write(
-        index_path(root),
-        serde_json::to_string_pretty(index)
-            .map_err(|error| format!("Could not encode the library index: {error}"))?,
-    )
-    .map_err(|error| format!("Could not save the library index: {error}"))
+    let source = serde_json::to_string_pretty(index)
+        .map_err(|error| format!("Could not encode the library index: {error}"))?;
+    tasks::write_atomic(&index_path(root), &source)
 }
 
 fn ensure_index_is_ignored(root: &Path) -> Result<(), String> {
@@ -1526,8 +1594,29 @@ fn load_note_chat(root: &Path, note_path: &str) -> Result<NoteChat, String> {
         .map_err(|error| format!("Could not read the note conversation: {error}"))
 }
 
-fn save_note_chat(root: &Path, note_path: &str, chat: &NoteChat) -> Result<(), String> {
-    let path = note_chat_path(root, note_path)?;
+fn chat_for_request(root: &Path, note_path: &str) -> Result<(String, NoteChat), String> {
+    let _lock = tasks::with_task_lock(root)?;
+    let note = read_note_from_library(root, note_path)?;
+    Ok((note.metadata.id, load_note_chat(root, note_path)?))
+}
+
+fn save_note_chat(root: &Path, note_path: &str, original_id: &str, chat: &NoteChat) -> Result<(), String> {
+    let _lock = tasks::with_task_lock(root)?;
+    let current_path = if read_note_from_library(root, note_path)
+        .is_ok_and(|note| note.metadata.id == original_id)
+    {
+        note_path.to_owned()
+    } else {
+        let indexed = load_library_index(root)?.notes.into_iter()
+            .find(|note| note.id == original_id)
+            .ok_or("The note for this conversation no longer exists.")?;
+        let note = read_note_from_library(root, &indexed.path)?;
+        if note.metadata.id != original_id {
+            return Err("The note for this conversation no longer exists.".into());
+        }
+        indexed.path
+    };
+    let path = note_chat_path(root, &current_path)?;
     fs::write(
         path,
         serde_json::to_string_pretty(chat)
@@ -2165,6 +2254,58 @@ fn library_tree(path: String) -> Result<Vec<LibraryEntry>, String> {
 }
 
 #[tauri::command]
+fn workspace_session(app: AppHandle, path: String) -> Result<WorkspaceSession, String> {
+    let root = PathBuf::from(&path);
+    if inspect_library_path(&root)?.kind != "valid" {
+        return Err("This is not a Selarite library.".to_owned());
+    }
+    let key = fs::canonicalize(&root)
+        .map_err(|error| format!("Could not resolve the library path: {error}"))?
+        .to_string_lossy()
+        .into_owned();
+    Ok(load_workspace_sessions(&app)?
+        .libraries
+        .get(&key)
+        .cloned()
+        .unwrap_or_default())
+}
+
+#[tauri::command]
+fn save_workspace_session(
+    app: AppHandle,
+    path: String,
+    mut session: WorkspaceSession,
+) -> Result<(), String> {
+    let root = PathBuf::from(&path);
+    if inspect_library_path(&root)?.kind != "valid" {
+        return Err("This is not a Selarite library.".to_owned());
+    }
+    let key = fs::canonicalize(&root)
+        .map_err(|error| format!("Could not resolve the library path: {error}"))?
+        .to_string_lossy()
+        .into_owned();
+    session
+        .collapsed_folders
+        .retain(|value| safe_relative_path(value).is_ok());
+    if let Some(value) = &session.selected_path {
+        if safe_relative_path(value).is_err() {
+            session.selected_path = None;
+        }
+    }
+    if let Some(primary) = &session.open_primary {
+        if !matches!(primary.kind.as_str(), "note" | "task")
+            || safe_relative_path(&primary.path).is_err()
+        {
+            session.open_primary = None;
+        }
+    }
+    session.sidebar_scroll_top = session.sidebar_scroll_top.max(0.0).min(10_000_000.0);
+    let mut sessions = load_workspace_sessions(&app)?;
+    sessions.libraries.insert(key, session);
+    save_workspace_sessions(&app, &sessions)
+}
+
+#[tauri::command]
 fn recent_notes(path: String) -> Result<Vec<RecentNote>, String> {
     let root = library_root(&path)?;
     let mut notes = Vec::new();
@@ -2249,6 +2390,7 @@ fn create_note(
     template: String,
 ) -> Result<NoteDocument, String> {
     let root = library_root(&path)?;
+    let _lock = tasks::with_task_lock(&root)?;
     ensure_default_templates(&root)?;
     let title = title.trim();
     let name = safe_directory_name(title)?;
@@ -2301,8 +2443,10 @@ fn write_note(
     note_path: String,
     content: String,
     mut metadata: NoteMetadata,
+    preserve_filename: Option<bool>,
 ) -> Result<NoteDocument, String> {
     let root = library_root(&path)?;
+    let _lock = tasks::with_task_lock(&root)?;
     let relative = safe_relative_path(&note_path)?;
     if relative
         .extension()
@@ -2319,28 +2463,50 @@ fn write_note(
     if tasks::is_task_document_candidate_source(&existing) {
         return Err("Task documents must be edited through task commands.".to_owned());
     }
-    let file_name = safe_directory_name(&metadata.title)?;
-    let destination = file
-        .parent()
-        .unwrap_or(&root)
-        .join(format!("{file_name}.md"));
-    if destination != file && destination.exists() {
+    let fallback_title = file
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or("Untitled");
+    let stored_metadata = parse_note(&existing, fallback_title).metadata;
+    let stored_id = stored_metadata.id;
+    if !stored_id.is_empty() {
+        if !metadata.id.is_empty() && stored_id != metadata.id {
+            return Err("This path now belongs to another note. Refresh before saving.".into());
+        }
+        metadata.id = stored_id;
+    } else if metadata.id.is_empty() {
+        metadata.id = Uuid::new_v4().to_string();
+    }
+    let destination = if preserve_filename.unwrap_or(false) || stored_metadata.title == metadata.title {
+        file.clone()
+    } else {
+        let file_name = safe_directory_name(&metadata.title)?;
+        file.parent()
+            .unwrap_or(&root)
+            .join(format!("{file_name}.md"))
+    };
+    let destination_exists = destination != file && destination.exists();
+    let same_entry = destination_exists && same_filename_entry(&file, &destination)?;
+    if destination_exists && !same_entry {
         return Err("A note with this title already exists in this folder.".to_owned());
     }
     validate_subtopics(&root, &metadata.id, &metadata.subtopics)?;
     metadata.updated = now()?;
-    if destination != file {
-        write_atomic_no_replace(
-            &destination,
-            &format!("{}{}", metadata_header(&metadata), content),
-        )?;
+    let rendered = format!("{}{}", metadata_header(&metadata), content);
+    if same_entry {
+        rename_note_case(&file, &destination)?;
+        if let Err(error) = tasks::write_atomic(&destination, &rendered) {
+            let rollback = rename_note_case(&destination, &file);
+            return Err(match rollback {
+                Ok(()) => format!("Could not save the renamed note: {error}"),
+                Err(rollback) => format!("Could not save the renamed note: {error}. Could not restore the previous note filename: {rollback}"),
+            });
+        }
+    } else if destination != file {
+        write_atomic_no_replace(&destination, &rendered)?;
         fs::remove_file(&file).map_err(|error| format!("Could not rename note: {error}"))?;
     } else {
-        fs::write(
-            &destination,
-            format!("{}{}", metadata_header(&metadata), content),
-        )
-        .map_err(|error| format!("Could not save note: {error}"))?;
+        fs::write(&destination, rendered).map_err(|error| format!("Could not save note: {error}"))?;
     }
     let saved = NoteDocument {
         path: destination
@@ -2358,6 +2524,7 @@ fn write_note(
 #[tauri::command]
 fn rename_note(path: String, note_path: String, name: String) -> Result<String, String> {
     let root = library_root(&path)?;
+    let _lock = tasks::with_task_lock(&root)?;
     let relative = safe_relative_path(&note_path)?;
     let source = root.join(&relative);
     if !source.is_file()
@@ -2369,11 +2536,15 @@ fn rename_note(path: String, note_path: String, name: String) -> Result<String, 
     }
     let name = safe_directory_name(&name)?;
     let target = source.parent().unwrap_or(&root).join(format!("{name}.md"));
-    if target.exists() && target != source {
+    let destination_exists = target != source && target.exists();
+    let same_entry = destination_exists && same_filename_entry(&source, &target)?;
+    if destination_exists && !same_entry {
         return Err("A note with this name already exists.".to_owned());
     }
     let mut note = read_note_from_library(&root, &note_path)?;
-    if target != source {
+    if same_entry {
+        rename_note_case(&source, &target)?;
+    } else if target != source {
         move_file_no_replace(&source, &target)?;
     }
     note.path = target
@@ -2388,6 +2559,7 @@ fn rename_note(path: String, note_path: String, name: String) -> Result<String, 
 #[tauri::command]
 fn rename_folder(path: String, folder_path: String, name: String) -> Result<String, String> {
     let root = library_root(&path)?;
+    let _lock = tasks::with_task_lock(&root)?;
     let relative = safe_relative_path(&folder_path)?;
     let source = root.join(&relative);
     if !source.is_dir() {
@@ -2412,6 +2584,7 @@ fn rename_folder(path: String, folder_path: String, name: String) -> Result<Stri
 #[tauri::command]
 fn delete_note(path: String, note_path: String) -> Result<(), String> {
     let root = library_root(&path)?;
+    let _lock = tasks::with_task_lock(&root)?;
     let relative = safe_relative_path(&note_path)?;
     let file = root.join(relative);
     if !file.is_file()
@@ -2430,6 +2603,7 @@ fn delete_note(path: String, note_path: String) -> Result<(), String> {
 #[tauri::command]
 fn delete_folder(path: String, folder_path: String) -> Result<(), String> {
     let root = library_root(&path)?;
+    let _lock = tasks::with_task_lock(&root)?;
     let relative = safe_relative_path(&folder_path)?;
     let folder_path = relative.to_string_lossy().into_owned();
     let folder = root.join(&relative);
@@ -2462,6 +2636,7 @@ fn delete_folder(path: String, folder_path: String) -> Result<(), String> {
 #[tauri::command]
 fn create_folder(path: String, parent_path: String, name: String) -> Result<String, String> {
     let root = library_root(&path)?;
+    let _lock = tasks::with_task_lock(&root)?;
     let requested_parent = if parent_path.is_empty() {
         root.clone()
     } else {
@@ -2526,7 +2701,9 @@ async fn open_task_commit(url: String) -> Result<(), String> {
         if status.success() {
             Ok(())
         } else {
-            Err(format!("Could not open commit URL: launcher exited with {status}"))
+            Err(format!(
+                "Could not open commit URL: launcher exited with {status}"
+            ))
         }
     })
     .await
@@ -2534,42 +2711,37 @@ async fn open_task_commit(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn git_overview(path: String, note_path: Option<String>) -> Result<GitOverview, String> {
-    let root = library_root(&path)?;
-    let status = git_output(&root, &["status", "--porcelain"])?;
-    let changes = status
-        .lines()
-        .filter_map(|line| {
-            (line.len() >= 4).then(|| GitChange {
-                status: line[..2].trim().to_owned(),
-                path: line[3..].to_owned(),
-            })
-        })
-        .collect();
-    let log =
-        git_output(&root, &["log", "-12", "--pretty=format:%h%x1f%s%x1f%aI"]).unwrap_or_default();
-    let commits = log
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.split('\x1f');
-            Some(GitCommit {
-                id: parts.next()?.to_owned(),
-                summary: parts.next()?.to_owned(),
-                authored_at: parts.next()?.to_owned(),
-            })
-        })
-        .collect();
-    let diff = if let Some(note_path) = note_path {
-        let relative = safe_relative_path(&note_path)?;
-        git_output(&root, &["diff", "--", relative.to_string_lossy().as_ref()])?
-    } else {
-        String::new()
-    };
-    Ok(GitOverview {
-        changes,
-        commits,
-        diff,
-    })
+async fn git_overview(path: String, note_path: Option<String>) -> Result<git::GitOverview, String> {
+    tauri::async_runtime::spawn_blocking(move || git::overview(path, note_path))
+        .await
+        .map_err(|error| format!("Git status task failed: {error}"))?
+}
+
+#[tauri::command]
+async fn commit_library_changes(
+    path: String,
+    input: git::GitCommitInput,
+) -> Result<git::GitMutationResult, String> {
+    tauri::async_runtime::spawn_blocking(move || git::commit(path, input))
+        .await
+        .map_err(|error| format!("Git commit task failed: {error}"))?
+}
+
+#[tauri::command]
+async fn push_library(path: String) -> Result<git::GitMutationResult, String> {
+    tauri::async_runtime::spawn_blocking(move || git::push(path))
+        .await
+        .map_err(|error| format!("Git push task failed: {error}"))?
+}
+
+#[tauri::command]
+async fn set_library_remote(
+    path: String,
+    input: git::GitRemoteInput,
+) -> Result<git::GitOverview, String> {
+    tauri::async_runtime::spawn_blocking(move || git::set_remote(path, input))
+        .await
+        .map_err(|error| format!("Git remote task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -2728,6 +2900,7 @@ fn note_chat(path: String, note_path: String) -> Result<NoteChat, String> {
 #[tauri::command]
 fn clear_note_chat(path: String, note_path: String) -> Result<NoteChat, String> {
     let root = library_root(&path)?;
+    let _lock = tasks::with_task_lock(&root)?;
     let file = note_chat_path(&root, &note_path)?;
     if file.exists() {
         fs::remove_file(file)
@@ -2750,11 +2923,11 @@ async fn count_note_context(
         return Err("Add an API key in Settings before counting context tokens.".to_owned());
     }
     settings.model = model.trim().to_owned();
-    let mut chat = load_note_chat(&root, &note_path)?;
+    let (original_id, mut chat) = chat_for_request(&root, &note_path)?;
     chat.context_tokens = Some(
         count_input_tokens(&settings, conversation_messages(&note_content, &chat, None)).await?,
     );
-    save_note_chat(&root, &note_path, &chat)?;
+    save_note_chat(&root, &note_path, &original_id, &chat)?;
     Ok(chat)
 }
 
@@ -2775,7 +2948,7 @@ async fn chat_with_note(
     }
     let mut settings = settings;
     settings.model = request.model.trim().to_owned();
-    let mut chat = load_note_chat(&root, &request.note_path)?;
+    let (original_id, mut chat) = chat_for_request(&root, &request.note_path)?;
     let answer = generate_chat_response(
         &settings,
         conversation_messages(&request.note_content, &chat, Some(prompt)),
@@ -2794,7 +2967,7 @@ async fn chat_with_note(
         created_at: now()?,
     });
     chat.context_tokens = answer.total_tokens;
-    save_note_chat(&root, &request.note_path, &chat)?;
+    save_note_chat(&root, &request.note_path, &original_id, &chat)?;
     Ok(chat)
 }
 
@@ -2812,7 +2985,7 @@ async fn summarize_note_chat(
         return Err("Add an API key in Settings before using chat.".to_owned());
     }
     settings.model = model.trim().to_owned();
-    let mut chat = load_note_chat(&root, &note_path)?;
+    let (original_id, mut chat) = chat_for_request(&root, &note_path)?;
     if chat.messages.len() < 2 {
         return Err("There is not enough conversation to summarize yet.".to_owned());
     }
@@ -2827,7 +3000,7 @@ async fn summarize_note_chat(
         created_at: now()?,
     });
     chat.context_tokens = None;
-    save_note_chat(&root, &note_path, &chat)?;
+    save_note_chat(&root, &note_path, &original_id, &chat)?;
     Ok(chat)
 }
 
@@ -3083,10 +3256,7 @@ pub mod mcp {
         #[tool(
             description = "Record one model run on a task item. run_id identifies the run, so retrying the same run updates its existing record instead of adding a duplicate. duration_seconds and token counters are cumulative for that run; omit unavailable counters. reasoning_output_tokens is a subset of output_tokens; cached_input_tokens is a component of input_tokens. Omitted fields on an existing run are preserved. Returns the complete document and new revision. expected_revision is required."
         )]
-        fn record_task_run(
-            &self,
-            Parameters(params): Parameters<RecordTaskRunParams>,
-        ) -> String {
+        fn record_task_run(&self, Parameters(params): Parameters<RecordTaskRunParams>) -> String {
             Self::tool_result((|| {
                 tasks::record_task_run(
                     &self.library_root,
@@ -3511,8 +3681,8 @@ pub mod mcp {
                     .len(),
                 1
             );
-            let run_recorded: Value = serde_json::from_str(&server.record_task_run(
-                Parameters(RecordTaskRunParams {
+            let run_recorded: Value =
+                serde_json::from_str(&server.record_task_run(Parameters(RecordTaskRunParams {
                     task_path: task_path.clone(),
                     section_id: section_id.clone(),
                     item_id: second_id.clone(),
@@ -3526,13 +3696,18 @@ pub mod mcp {
                     output_tokens: None,
                     reasoning_output_tokens: None,
                     expected_revision: updated["revision"].as_str().unwrap().into(),
-                }),
-            ))
-            .unwrap();
-            assert_eq!(run_recorded["sections"][0]["items"][1]["runs"][0]["runId"], "run-1");
-            assert_eq!(run_recorded["sections"][0]["items"][1]["runs"][0]["durationSeconds"], 12);
-            let retried: Value = serde_json::from_str(&server.record_task_run(
-                Parameters(RecordTaskRunParams {
+                })))
+                .unwrap();
+            assert_eq!(
+                run_recorded["sections"][0]["items"][1]["runs"][0]["runId"],
+                "run-1"
+            );
+            assert_eq!(
+                run_recorded["sections"][0]["items"][1]["runs"][0]["durationSeconds"],
+                12
+            );
+            let retried: Value =
+                serde_json::from_str(&server.record_task_run(Parameters(RecordTaskRunParams {
                     task_path: task_path.clone(),
                     section_id: section_id.clone(),
                     item_id: second_id.clone(),
@@ -3546,15 +3721,29 @@ pub mod mcp {
                     output_tokens: None,
                     reasoning_output_tokens: None,
                     expected_revision: run_recorded["revision"].as_str().unwrap().into(),
-                }),
-            ))
-            .unwrap();
-            assert_eq!(retried["sections"][0]["items"][1]["runs"].as_array().unwrap().len(), 1);
-            assert_eq!(retried["sections"][0]["items"][1]["runs"][0]["model"], "gpt-test");
-            assert_eq!(retried["sections"][0]["items"][1]["runs"][0]["totalTokens"], 345);
-            assert_eq!(retried["sections"][0]["items"][1]["runs"][0]["durationSeconds"], 20);
-            let invalid_run: Value = serde_json::from_str(&server.record_task_run(
-                Parameters(RecordTaskRunParams {
+                })))
+                .unwrap();
+            assert_eq!(
+                retried["sections"][0]["items"][1]["runs"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert_eq!(
+                retried["sections"][0]["items"][1]["runs"][0]["model"],
+                "gpt-test"
+            );
+            assert_eq!(
+                retried["sections"][0]["items"][1]["runs"][0]["totalTokens"],
+                345
+            );
+            assert_eq!(
+                retried["sections"][0]["items"][1]["runs"][0]["durationSeconds"],
+                20
+            );
+            let invalid_run: Value =
+                serde_json::from_str(&server.record_task_run(Parameters(RecordTaskRunParams {
                     task_path: task_path.clone(),
                     section_id: section_id.clone(),
                     item_id: second_id.clone(),
@@ -3568,9 +3757,8 @@ pub mod mcp {
                     output_tokens: None,
                     reasoning_output_tokens: None,
                     expected_revision: retried["revision"].as_str().unwrap().into(),
-                }),
-            ))
-            .unwrap();
+                })))
+                .unwrap();
             assert!(invalid_run["error"].as_str().unwrap().contains("Run ID"));
             let stale: Value =
                 serde_json::from_str(&server.update_task_item(Parameters(UpdateTaskItemParams {
@@ -3658,6 +3846,10 @@ pub fn run() {
             create_library,
             clone_library,
             library_tree,
+            documents::library_link_targets,
+            documents::move_library_document,
+            workspace_session,
+            save_workspace_session,
             recent_notes,
             note_summaries,
             library_templates,
@@ -3677,6 +3869,9 @@ pub fn run() {
             reveal_in_finder,
             open_task_commit,
             git_overview,
+            commit_library_changes,
+            push_library,
+            set_library_remote,
             mcp_connection_config,
             tasks::list_task_documents,
             tasks::get_task_document,
@@ -4039,14 +4234,21 @@ mod tests {
         assert!(tree.iter().all(|entry| entry.path != "assets"));
 
         fs::create_dir_all(path.join("assets/user-folder")).expect("create user asset folder");
-        fs::write(path.join("assets/user-folder/Note.md"), "# User note").expect("write user asset");
+        fs::write(path.join("assets/user-folder/Note.md"), "# User note")
+            .expect("write user asset");
         let tree = entry_tree(&path, &path).expect("read tree with user asset");
         let assets = tree
             .iter()
             .find(|entry| entry.path == "assets")
             .expect("preserve root assets with user content");
-        assert!(assets.children.iter().all(|entry| entry.path != "assets/diagrams"));
-        assert!(assets.children.iter().any(|entry| entry.path == "assets/user-folder"));
+        assert!(assets
+            .children
+            .iter()
+            .all(|entry| entry.path != "assets/diagrams"));
+        assert!(assets
+            .children
+            .iter()
+            .any(|entry| entry.path == "assets/user-folder"));
         fs::remove_dir_all(path).expect("remove test directory");
     }
 

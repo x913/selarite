@@ -35,7 +35,7 @@ fn library_marker(root: &Path) -> Result<File, String> {
     File::open(path).map_err(io_error)
 }
 
-fn write_atomic(path: &Path, data: &str) -> Result<(), String> {
+pub(super) fn write_atomic(path: &Path, data: &str) -> Result<(), String> {
     let temporary = path.with_file_name(format!(".{}.tmp", Uuid::new_v4()));
     let mut file = File::create_new(&temporary).map_err(io_error)?;
     let result = file
@@ -396,6 +396,10 @@ pub struct TaskSection {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TaskFileHeader {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    preserve_section_codes: bool,
     #[serde(default)]
     kind: String,
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
@@ -421,6 +425,7 @@ struct DefaultCodeState {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskDocument {
+    pub id: String,
     pub path: String,
     pub title: String,
     pub revision: String,
@@ -433,6 +438,7 @@ pub struct TaskDocument {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskDocumentSummary {
+    pub id: String,
     pub path: String,
     pub title: String,
     pub revision: String,
@@ -817,6 +823,7 @@ fn assign_missing_codes(header: &mut TaskFileHeader) {
     let mut section_numbers = HashSet::new();
     let mut next_section = header.default_code_state.as_ref().and_then(|state| state.next_section).unwrap_or(1) as usize;
     for (index, section) in header.sections.iter_mut().enumerate() {
+        if !section.code.is_empty() && prefixed_section_number(&section.code, "P").is_none() { continue; }
         let candidate = if !section.code.is_empty()
             || (header.default_code_state.is_none() && !section.id.is_empty())
         {
@@ -837,6 +844,7 @@ fn assign_missing_codes(header: &mut TaskFileHeader) {
         next_section = next_section.max(number.saturating_add(1));
     }
     for section in &mut header.sections {
+        if prefixed_section_number(&section.code, "P").is_none() { continue; }
         let mut used = HashSet::new();
         let mut next = header.default_code_state.as_ref()
             .and_then(|state| state.next_items.get(&section.code).copied())
@@ -935,11 +943,91 @@ fn canonicalize_project_header(header: &mut TaskFileHeader, prefix: &str, state:
     Ok(changed)
 }
 
+// A section owns its item namespace. After a cross-project file move, only
+// newly created sections take their namespace from the destination folder.
+fn allocate_after_move(header: &mut TaskFileHeader, prefix: &str, ledger: &mut TaskCodeState) -> Result<(), String> {
+    let local = header.default_code_state.get_or_insert_with(DefaultCodeState::default);
+    let next_section = if prefix == "P" {
+        local.next_section.get_or_insert(1)
+    } else {
+        ledger.next_sections.entry(prefix.to_owned()).or_insert(1)
+    };
+    for section in &header.sections {
+        if let Some(number) = prefixed_section_number(&section.code, prefix) {
+            *next_section = (*next_section).max(number.saturating_add(1));
+        }
+    }
+    for section in &mut header.sections {
+        if section.code.is_empty() {
+            section.code = section_code(prefix, *next_section);
+            *next_section = next_section.checked_add(1).ok_or("No section codes remain.")?;
+        }
+        let next_item = if prefixed_section_number(&section.code, "P").is_some() {
+            local.next_items.entry(section.code.clone()).or_insert(1)
+        } else {
+            ledger.next_items.entry(section.code.clone()).or_insert(1)
+        };
+        for item in &section.items {
+            for code in std::iter::once(&item.code).chain(&item.aliases) {
+                if let Some(serial) = public_code_serial(code, &section.code) {
+                    *next_item = (*next_item).max(serial.saturating_add(1));
+                }
+            }
+        }
+        for item in &mut section.items {
+            if item.code.is_empty() {
+                item.code = canonical_item_code(&section.code, *next_item);
+                *next_item = next_item.checked_add(1).ok_or("No item codes remain.")?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn insert_header_field(source: &str, field: &str) -> String {
+    let opening = source.find('\n').unwrap() + 1;
+    let newline = if source.starts_with("+++\r\n") { "\r\n" } else { "\n" };
+    format!("{}{field}{newline}{}", &source[..opening], &source[opening..])
+}
+
+/// A legacy document gains only one top-level TOML field. In particular,
+/// comments, unknown properties, line endings, and task history survive.
+pub(super) fn document_identity(source: &str) -> Result<(String, String, Option<String>), String> {
+    let (header, _) = task_body_and_header(source)?;
+    if let Some(id) = header.id {
+        let id = Uuid::parse_str(&id).map_err(|_| "Invalid task document UUID.")?;
+        return Ok((id.to_string(), header.title, None));
+    }
+    let id = Uuid::new_v4().to_string();
+    let updated = insert_header_field(source, &format!("id = \"{id}\""));
+    Ok((id, header.title, Some(updated)))
+}
+
+pub(super) fn prepare_move(root: &Path, source: &Path, target: &Path, text: &str) -> Result<String, String> {
+    let (_, _, updated) = document_identity(text)?;
+    let text = updated.unwrap_or_else(|| text.to_owned());
+    let (mut header, body) = task_body_and_header(&text)?;
+    let old_prefix = effective_prefix(root, source.parent().unwrap_or(root))?.1;
+    let new_prefix = effective_prefix(root, target.parent().unwrap_or(root))?.1;
+    if old_prefix == new_prefix || header.preserve_section_codes {
+        return Ok(text);
+    }
+    if header.sections.iter().any(|s| s.code.is_empty() || s.items.iter().any(|i| i.code.is_empty())) {
+        // Pre-code legacy files display implicit P codes. Freeze those visible
+        // identifiers before changing the folder used to allocate new codes.
+        assign_missing_codes(&mut header);
+        header.preserve_section_codes = true;
+        return render_task_document(&header, body);
+    }
+    Ok(insert_header_field(&text, "preserveSectionCodes = true"))
+}
+
 fn task_document_from_source(relative: &Path, source: &str) -> Result<TaskDocument, String> {
     let (mut header, body) = task_body_and_header(source)?;
     normalize_task_document(&mut header, false)?;
     assign_missing_codes(&mut header);
     Ok(TaskDocument {
+        id: header.id.unwrap_or_default(),
         path: relative.to_string_lossy().into_owned(),
         title: header.title,
         revision: revision(source),
@@ -965,7 +1053,7 @@ pub(super) fn task_code_matches_for_search(
 
 fn task_document_from_header(relative: &Path, source: &str, mut header: TaskFileHeader, body: &str) -> Result<TaskDocument, String> {
     normalize_task_document(&mut header, false)?;
-    Ok(TaskDocument { path: relative.to_string_lossy().into_owned(), title: header.title, revision: revision(source), sections: header.sections, body: body.to_owned() })
+    Ok(TaskDocument { id: header.id.unwrap_or_default(), path: relative.to_string_lossy().into_owned(), title: header.title, revision: revision(source), sections: header.sections, body: body.to_owned() })
 }
 
 fn render_task_document(header: &TaskFileHeader, body: &str) -> Result<String, String> {
@@ -974,16 +1062,25 @@ fn render_task_document(header: &TaskFileHeader, body: &str) -> Result<String, S
     Ok(format!("+++\n{fields}+++\n{body}"))
 }
 
+// The caller holds the library marker lock throughout legacy ID assignment.
+fn read_identified_task(file: &Path) -> Result<String, String> {
+    let source = fs::read_to_string(file).map_err(io_error)?;
+    let (_, _, replacement) = document_identity(&source)?;
+    if let Some(replacement) = replacement {
+        write_atomic(file, &replacement)?;
+        Ok(replacement)
+    } else {
+        Ok(source)
+    }
+}
+
 fn load_task_document(root: &Path, path: &str) -> Result<(PathBuf, TaskDocument, String), String> {
     let relative = task_relative_path(path)?;
     let file = checked_task_path(root, &relative)?;
     if !regular_file(&file)? {
         return Err("This task document no longer exists.".into());
     }
-    let source = fs::read_to_string(&file).map_err(io_error)?;
-    if !is_task_document_source(&source) {
-        return Err("This Markdown file is not a task document.".into());
-    }
+    let source = read_identified_task(&file)?;
     let document = {
         let (header, body) = task_body_and_header(&source)?;
         let folder = file.parent().unwrap_or(root);
@@ -999,9 +1096,10 @@ fn load_task_document(root: &Path, path: &str) -> Result<(PathBuf, TaskDocument,
     Ok((file, document, source))
 }
 
-fn with_task_lock(root: &Path) -> Result<File, String> {
+pub(super) fn with_task_lock(root: &Path) -> Result<File, String> {
     let marker = library_marker(root)?;
     marker.lock().map_err(io_error)?;
+    crate::documents::recover(root)?;
     Ok(marker)
 }
 
@@ -1035,9 +1133,10 @@ fn collect_task_documents(
             && is_task_document_file(&path)?
         {
             let relative = path.strip_prefix(root).unwrap_or(&path);
-            let source = fs::read_to_string(&path).map_err(io_error)?;
+            let source = read_identified_task(&path)?;
             let document = task_document_from_source(relative, &source)?;
             output.push(TaskDocumentSummary {
+                id: document.id,
                 path: document.path,
                 title: document.title,
                 revision: document.revision,
@@ -1220,6 +1319,8 @@ pub(super) fn create_document(
         );
     }
     let header = TaskFileHeader {
+        id: Some(Uuid::new_v4().to_string()),
+        preserve_section_codes: false,
         kind: TASK_KIND.to_owned(),
         type_discriminator: None,
         title: title.to_owned(),
@@ -1252,13 +1353,18 @@ where
     let (_, prefix) = effective_prefix(root, folder)?;
     // Materialize compatibility codes before mutation so deleting or editing
     // an old document never silently renumbers surviving items.
-    if prefix == "P" { assign_missing_codes(&mut header); }
+    if prefix == "P" && !header.preserve_section_codes { assign_missing_codes(&mut header); }
     mutate(&mut header, &mut body)?;
     header.kind = TASK_KIND.to_owned();
     normalize_task_document(&mut header, true)?;
-    if prefix == "P" { assign_missing_codes(&mut header); }
-    let mut state = load_code_state(root)?;
-    if prefix != "P" {
+    if header.preserve_section_codes {
+        let mut state = load_code_state(root)?;
+        allocate_after_move(&mut header, &prefix, &mut state)?;
+        save_code_state(root, &state)?;
+    } else if prefix == "P" {
+        assign_missing_codes(&mut header);
+    } else {
+        let mut state = load_code_state(root)?;
         canonicalize_project_header(&mut header, &prefix, &mut state)?;
         save_code_state(root, &state)?;
     }
@@ -1480,7 +1586,7 @@ pub(super) fn record_task_run(
     expected_revision: Option<&str>,
 ) -> Result<TaskDocument, String> {
     let run = validate_task_run(run)?;
-    let (_, document, _) = load_task_document(root, path)?;
+    let document = get_document(root, path)?;
     let section_id = resolve_section_reference(&document, section_ref)?;
     let item_id = resolve_item_reference(&document, item_ref)?;
     update_document(root, path, expected_revision, move |header, _| {
@@ -2062,6 +2168,8 @@ mod tests {
     #[test]
     fn public_codes_keep_large_serials_untruncated() {
         let mut header = TaskFileHeader {
+            id: None,
+            preserve_section_codes: false,
             kind: TASK_KIND.into(),
             type_discriminator: None,
             title: "Large".into(),

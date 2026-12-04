@@ -58,6 +58,7 @@ export type TaskItem = {
 };
 export type TaskSection = { id: string; code?: string; title: string; items: TaskItem[] };
 export type TaskDocument = {
+  id: string;
   path: string;
   title: string;
   revision: string;

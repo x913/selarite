@@ -12,7 +12,7 @@ The project is in early development. The application version in the project conf
 - Chat about the current note using OpenAI or an OpenAI-compatible provider. The chat history is saved locally for each note; the OpenAI provider also offers an optional web-search control.
 - Open a task document from the unified tree to edit its sections and items in its own workspace. Each task document is refreshed independently, and MCP-created changes are reflected in the tree without resetting the current note or task unnecessarily.
 - Search the whole library from one compact command: note, task, and phase titles use case-insensitive text; `tag:` searches note or task-item tags as you type (with an optional `#`), and `pid:` searches current or historic task codes including legacy padding.
-- View Git changes and recent commit history in the Git panel.
+- View library changes and recent commits, commit selected files, and push to GitHub from the Git panel.
 - Create and edit memory flashcards for a note, then review due cards for one note or an entire folder tree using Again, Hard, Good, and Easy ratings.
 - Draw on canvas from a note and save the editable Excalidraw scene together with an SVG preview.
 - Connect an external MCP client to search notes, manage flashcards, and update the task dashboard.
@@ -21,7 +21,6 @@ The project is in early development. The application version in the project conf
 
 - MCP write access covers flashcards, task fields, task sections, and model-run telemetry on task items. Note content is read-only.
 - Creating cards directly from the built-in note chat and reviewing all cards in the library are not implemented.
-- The Git panel does not create commits or push changes. Use Git outside the application for these operations.
 - The browser-only Vite preview is not a full desktop application: library access and other native operations require Tauri.
 
 ## Development
@@ -55,6 +54,8 @@ cargo test --manifest-path src-tauri/Cargo.toml
 ## Library storage
 
 A Selarite library is a folder with a `.localnotes` marker and a Git repository. Notes are stored as Markdown files in the library's folders. Note metadata is stored in the Markdown frontmatter, while the editor presents it separately.
+
+In **Settings → Git**, set the library's `origin` to an SSH or HTTPS GitHub repository URL. For a new remote, create the empty repository on GitHub first. Select the files to commit, keep or edit the suggested message, and press **Commit**. **Push** sends local commits from the current branch to the corresponding branch on `origin` using the system Git credentials. Changes left out of a commit remain marked in the library tree.
 
 The `.selarite` directory contains library data such as templates, tags, flashcards, and the task code ledger `.selarite/task-codes.json`; this ledger is tracked by Git alongside Markdown. Folder task prefixes are stored in `.selarite-task-prefix` marker files, also tracked by Git. Flashcards are stored by stable note ID under `.selarite/flashcards` and are tracked by Git. Its `index.json` is a derived index and is excluded from Git. A note's saved chat is stored alongside it in a `.chat.json` file. Recent library and LLM settings are stored in application preferences, outside the library.
 
@@ -99,7 +100,7 @@ For example, after `read_task` returns a current revision, record a run on item 
 }
 ```
 
-When work is committed outside Selarite, use the task code in the subject, for example `RC32-001 <description>`. Selarite links existing commits but does not create commits or push them.
+To identify work related to a task, use its code in the commit subject, for example `RC32-001 <description>`. The task MCP can link an existing commit. Library commits and pushes are available in **Settings → Git**.
 
 Every mutation requires the latest revision returned by `read_task` or the preceding mutation. A revision conflict means another edit was saved; read the document again before retrying. Task MCP tools do not edit note text or the legacy task directory.
 
