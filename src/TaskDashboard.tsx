@@ -37,6 +37,11 @@ export type TaskRun = {
   model?: string | null;
   durationSeconds?: number | null;
   totalTokens?: number | null;
+  inputTokens?: number | null;
+  cachedInputTokens?: number | null;
+  cacheWriteInputTokens?: number | null;
+  outputTokens?: number | null;
+  reasoningOutputTokens?: number | null;
 };
 export type TaskItem = {
   id: string;

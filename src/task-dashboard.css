@@ -102,6 +102,10 @@
 .task-run-row { display: grid; gap: 2px; min-width: 0; color: #334239; font-size: 11px; }
 .task-run-row strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-run-row span { color: #68766d; }
+.task-run-popover-total { border-bottom: 1px solid #e1e9e3; padding-bottom: 7px; }
+.task-run-stat-grid { display: grid; gap: 3px; margin: 0; color: #68766d; }
+.task-run-stat-grid > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.task-run-stat-grid dd { margin: 0; color: #334239; font-variant-numeric: tabular-nums; }
 .task-dialog fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
 .task-dialog .task-editor-body { display: grid; gap: 11px; padding: 14px 16px; }
 .task-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(140px, 1fr); gap: 12px; }

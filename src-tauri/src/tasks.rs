@@ -334,7 +334,7 @@ pub struct TaskItem {
     pub runs: Vec<TaskRun>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskRun {
     pub run_id: String,
@@ -344,6 +344,16 @@ pub struct TaskRun {
     pub duration_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_output_tokens: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -1406,18 +1416,57 @@ fn validate_task_run(mut run: TaskRun) -> Result<TaskRun, String> {
         .take()
         .map(|model| model.trim().to_owned())
         .filter(|model| !model.is_empty());
-    if run.model.is_none() && run.duration_seconds.is_none() && run.total_tokens.is_none() {
-        return Err("Provide at least one run field: model, duration, or total tokens.".into());
+    if run.model.is_none()
+        && run.duration_seconds.is_none()
+        && run.total_tokens.is_none()
+        && run.input_tokens.is_none()
+        && run.cached_input_tokens.is_none()
+        && run.cache_write_input_tokens.is_none()
+        && run.output_tokens.is_none()
+        && run.reasoning_output_tokens.is_none()
+    {
+        return Err("Provide a model, duration, or at least one token counter.".into());
     }
     for (name, value) in [
         ("duration", run.duration_seconds),
         ("total token", run.total_tokens),
+        ("input token", run.input_tokens),
+        ("cached input token", run.cached_input_tokens),
+        ("cache-write input token", run.cache_write_input_tokens),
+        ("output token", run.output_tokens),
+        ("reasoning output token", run.reasoning_output_tokens),
     ] {
         if value.is_some_and(|value| value > MAX_SAFE_INTEGER) {
             return Err(format!("Run {name} value exceeds JavaScript's safe integer range."));
         }
     }
     Ok(run)
+}
+
+fn validate_task_run_breakdown(run: &TaskRun) -> Result<(), String> {
+    let cached = run.cached_input_tokens.unwrap_or_default();
+    let cache_write = run.cache_write_input_tokens.unwrap_or_default();
+    if run
+        .input_tokens
+        .is_some_and(|input| cached.saturating_add(cache_write) > input)
+    {
+        return Err("Cache read and write tokens cannot exceed input tokens.".into());
+    }
+    if let (Some(output), Some(reasoning)) = (run.output_tokens, run.reasoning_output_tokens) {
+        if reasoning > output {
+            return Err("Reasoning output tokens cannot exceed output tokens.".into());
+        }
+    }
+    if let (Some(input), Some(output)) = (run.input_tokens, run.output_tokens) {
+        let total = input.saturating_add(output);
+        if total > MAX_SAFE_INTEGER {
+            return Err("Run total token value exceeds JavaScript's safe integer range.".into());
+        }
+        if run.total_tokens.is_some_and(|reported| reported != total) {
+            return Err("Total tokens must equal input plus output tokens.".into());
+        }
+    }
+    Ok(())
 }
 
 /// Record cumulative metrics for one agent run without replacing the rest of
@@ -1441,17 +1490,22 @@ pub(super) fn record_task_run(
             .find(|section| section.id == section_id)
             .and_then(|section| section.items.iter_mut().find(|item| item.id == item_id))
             .ok_or("This task item no longer exists.")?;
-        if let Some(existing) = item.runs.iter_mut().find(|existing| existing.run_id == run.run_id) {
-            if let Some(model) = run.model.clone() {
-                existing.model = Some(model);
-            }
-            if let Some(duration) = run.duration_seconds {
-                existing.duration_seconds = Some(duration);
-            }
-            if let Some(total_tokens) = run.total_tokens {
-                existing.total_tokens = Some(total_tokens);
-            }
+        if let Some(existing) = item
+            .runs
+            .iter_mut()
+            .find(|existing| existing.run_id == run.run_id)
+        {
+            existing.model = run.model.or_else(|| existing.model.take());
+            existing.duration_seconds = run.duration_seconds.or(existing.duration_seconds);
+            existing.total_tokens = run.total_tokens.or(existing.total_tokens);
+            existing.input_tokens = run.input_tokens.or(existing.input_tokens);
+            existing.cached_input_tokens = run.cached_input_tokens.or(existing.cached_input_tokens);
+            existing.cache_write_input_tokens = run.cache_write_input_tokens.or(existing.cache_write_input_tokens);
+            existing.output_tokens = run.output_tokens.or(existing.output_tokens);
+            existing.reasoning_output_tokens = run.reasoning_output_tokens.or(existing.reasoning_output_tokens);
+            validate_task_run_breakdown(existing)?;
         } else {
+            validate_task_run_breakdown(&run)?;
             item.runs.push(run);
         }
         Ok(())
@@ -1822,23 +1876,48 @@ mod tests {
 
         let document = record_task_run(
             &lib.0, &document.path, &section_id, &item_code,
-            TaskRun { run_id: " run-1 ".into(), model: Some(" model-a ".into()), duration_seconds: Some(12), total_tokens: None },
+            TaskRun {
+                run_id: " run-1 ".into(),
+                model: Some(" model-a ".into()),
+                duration_seconds: Some(12),
+                input_tokens: Some(100),
+                cached_input_tokens: Some(80),
+                cache_write_input_tokens: Some(5),
+                output_tokens: Some(20),
+                reasoning_output_tokens: Some(4),
+                ..Default::default()
+            },
             Some(&document.revision),
         ).unwrap();
+        let conflicting_patch = record_task_run(
+            &lib.0, &document.path, "P1", &item_id,
+            TaskRun { run_id: "run-1".into(), cached_input_tokens: Some(96), ..Default::default() },
+            Some(&document.revision),
+        );
+        assert!(conflicting_patch.is_err());
         let document = record_task_run(
             &lib.0, &document.path, "P1", &item_id,
-            TaskRun { run_id: "run-1".into(), model: None, duration_seconds: None, total_tokens: Some(99) },
+            TaskRun { run_id: "run-1".into(), total_tokens: Some(120), ..Default::default() },
             Some(&document.revision),
         ).unwrap();
         let run = &document.sections[0].items[0].runs[0];
         assert_eq!(run.run_id, "run-1");
         assert_eq!(run.model.as_deref(), Some("model-a"));
         assert_eq!(run.duration_seconds, Some(12));
-        assert_eq!(run.total_tokens, Some(99));
+        assert_eq!(run.total_tokens, Some(120));
+        assert_eq!(run.input_tokens, Some(100));
+        assert_eq!(run.cached_input_tokens, Some(80));
+        assert_eq!(run.cache_write_input_tokens, Some(5));
+        assert_eq!(run.output_tokens, Some(20));
+        assert_eq!(run.reasoning_output_tokens, Some(4));
 
         let edited = save_item(
             &lib.0, &document.path, &section_id,
-            TaskItem { id: item_id.clone(), title: "Renamed".into(), status: "active".into(), runs: vec![TaskRun { run_id: "fabricated".into(), model: Some("bad".into()), duration_seconds: Some(1), total_tokens: None },], ..Default::default() },
+            TaskItem {
+                id: item_id.clone(), title: "Renamed".into(), status: "active".into(),
+                runs: vec![TaskRun { run_id: "fabricated".into(), model: Some("bad".into()), duration_seconds: Some(1), ..Default::default() }],
+                ..Default::default()
+            },
             Some(&document.revision),
         ).unwrap();
         assert_eq!(edited.sections[0].items[0].runs, vec![run.clone()]);
@@ -1852,15 +1931,16 @@ mod tests {
         let json = serde_json::to_value(&committed.sections[0].items[0].runs[0]).unwrap();
         assert_eq!(json["runId"], "run-1");
         assert_eq!(json["durationSeconds"], 12);
-        assert_eq!(json["totalTokens"], 99);
+        assert_eq!(json["totalTokens"], 120);
     }
 
     #[test]
     fn task_runs_reject_invalid_or_unsafe_values() {
         let invalid = [
-            TaskRun { run_id: " ".into(), model: Some("gpt".into()), duration_seconds: None, total_tokens: None },
-            TaskRun { run_id: "r".into(), model: None, duration_seconds: None, total_tokens: None },
-            TaskRun { run_id: "r".into(), model: None, duration_seconds: Some(MAX_SAFE_INTEGER + 1), total_tokens: None },
+            TaskRun { run_id: " ".into(), model: Some("gpt".into()), ..Default::default() },
+            TaskRun { run_id: "r".into(), ..Default::default() },
+            TaskRun { run_id: "r".into(), duration_seconds: Some(MAX_SAFE_INTEGER + 1), ..Default::default() },
+            TaskRun { run_id: "r".into(), input_tokens: Some(MAX_SAFE_INTEGER + 1), ..Default::default() },
         ];
         for run in invalid { assert!(validate_task_run(run).is_err()); }
     }

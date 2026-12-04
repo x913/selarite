@@ -2973,6 +2973,16 @@ pub mod mcp {
         pub duration_seconds: Option<u64>,
         /// Total tokens attributed to this run, when available. Omit when unavailable.
         pub total_tokens: Option<u64>,
+        /// All input tokens, including cache reads and writes.
+        pub input_tokens: Option<u64>,
+        /// Input tokens read from the cache.
+        pub cached_input_tokens: Option<u64>,
+        /// Input tokens written to the cache.
+        pub cache_write_input_tokens: Option<u64>,
+        /// All output tokens, including reasoning.
+        pub output_tokens: Option<u64>,
+        /// Reasoning tokens already included in output_tokens.
+        pub reasoning_output_tokens: Option<u64>,
         /// Revision returned by read_task or the preceding mutation.
         pub expected_revision: String,
     }
@@ -3071,7 +3081,7 @@ pub mod mcp {
         }
 
         #[tool(
-            description = "Record one model run on a task item. run_id identifies the run, so retrying the same run updates its existing record instead of adding a duplicate. duration_seconds is cumulative for that run and total_tokens is the total attributed to it; omit either when unavailable. Omitted fields on an existing run are preserved. Returns the complete document and new revision. expected_revision is required."
+            description = "Record one model run on a task item. run_id identifies the run, so retrying the same run updates its existing record instead of adding a duplicate. duration_seconds and token counters are cumulative for that run; omit unavailable counters. reasoning_output_tokens is a subset of output_tokens; cached_input_tokens is a component of input_tokens. Omitted fields on an existing run are preserved. Returns the complete document and new revision. expected_revision is required."
         )]
         fn record_task_run(
             &self,
@@ -3088,6 +3098,11 @@ pub mod mcp {
                         model: params.model,
                         duration_seconds: params.duration_seconds,
                         total_tokens: params.total_tokens,
+                        input_tokens: params.input_tokens,
+                        cached_input_tokens: params.cached_input_tokens,
+                        cache_write_input_tokens: params.cache_write_input_tokens,
+                        output_tokens: params.output_tokens,
+                        reasoning_output_tokens: params.reasoning_output_tokens,
                     },
                     Some(&params.expected_revision),
                 )
@@ -3505,6 +3520,11 @@ pub mod mcp {
                     model: Some("gpt-test".into()),
                     duration_seconds: Some(12),
                     total_tokens: Some(345),
+                    input_tokens: None,
+                    cached_input_tokens: None,
+                    cache_write_input_tokens: None,
+                    output_tokens: None,
+                    reasoning_output_tokens: None,
                     expected_revision: updated["revision"].as_str().unwrap().into(),
                 }),
             ))
@@ -3520,6 +3540,11 @@ pub mod mcp {
                     model: None,
                     duration_seconds: Some(20),
                     total_tokens: None,
+                    input_tokens: None,
+                    cached_input_tokens: None,
+                    cache_write_input_tokens: None,
+                    output_tokens: None,
+                    reasoning_output_tokens: None,
                     expected_revision: run_recorded["revision"].as_str().unwrap().into(),
                 }),
             ))
@@ -3537,6 +3562,11 @@ pub mod mcp {
                     model: None,
                     duration_seconds: None,
                     total_tokens: None,
+                    input_tokens: None,
+                    cached_input_tokens: None,
+                    cache_write_input_tokens: None,
+                    output_tokens: None,
+                    reasoning_output_tokens: None,
                     expected_revision: retried["revision"].as_str().unwrap().into(),
                 }),
             ))

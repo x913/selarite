@@ -59,7 +59,7 @@ A Selarite library is a folder with a `.localnotes` marker and a Git repository.
 The `.selarite` directory contains library data such as templates, tags, flashcards, and the task code ledger `.selarite/task-codes.json`; this ledger is tracked by Git alongside Markdown. Folder task prefixes are stored in `.selarite-task-prefix` marker files, also tracked by Git. Flashcards are stored by stable note ID under `.selarite/flashcards` and are tracked by Git. Its `index.json` is a derived index and is excluded from Git. A note's saved chat is stored alongside it in a `.chat.json` file. Recent library and LLM settings are stored in application preferences, outside the library.
 
 Task documents are ordinary Markdown files anywhere in the library. Their TOML frontmatter has an explicit task discriminator, title, ordered sections, and section items with stable local IDs, user-facing codes such as `P1-001` (at least three serial digits; `P1-1000` is not truncated), priorities (`low`, `normal`, or `high`), statuses, tags, prerequisites, and optional `commits` entries (`url` plus optional `message`). A folder may set a project prefix; project codes then use the complete form `RC32-001` (prefix `RC`, section `32`, item `001`). Commits are ordered newest first. Existing five-digit codes such as `P1-00001` remain valid in Markdown and as pasted references, and are exposed canonically as `P1-001`. Explicit historic aliases (including old source-section IDs) remain searchable. Codes are retained across deletion and receive a new section-local serial when an item moves; old documents receive codes, the default `normal` priority, and an empty commits list compatibly on their first mutation. The document body and unknown frontmatter survive task mutations. Legacy files under `.selarite/tasks` are not included in the task-document API.
-Task items may also contain `runs`, keyed by a stable `runId`. Each run stores an optional model, cumulative duration in seconds, and total tokens attributed to that run.
+Task items may also contain `runs`, keyed by a stable `runId`. Each run stores optional model, cumulative duration in seconds, retained total tokens, and Codex usage counters. `inputTokens` includes cached reads and cache writes. `cachedInputTokens` is the read-hit component, `cacheWriteInputTokens` is reported separately, and `reasoningOutputTokens` is a subset of `outputTokens`. Missing counters remain unknown.
 
 ## MCP connection
 
@@ -81,7 +81,7 @@ Task MCP tools are document-scoped for mutations, with library-wide code lookup:
 - `create_task_item({ task_path, section_id, title, status?, priority?, tags?, prerequisites?, expected_revision })` creates an item. Section and prerequisite references accept opaque IDs or user-facing codes.
 - `update_task_item({ task_path, section_id, item_id, expected_revision, title?, status?, priority?, tags?, prerequisites? })` applies a partial item update; section/item and prerequisite references accept opaque IDs or user-facing codes, and omitted fields are preserved.
 - `attach_task_commit({ task_path, section_id, item_id, url, message?, expected_revision })` attaches a repository commit link and returns the complete document with its new revision. URLs must be HTTP(S), contain no credentials, and identify a commit using `/commit/<id>`, `/commits/<id>`, or `/-/commit/<id>`; query parameters and fragments such as `?diff=split#diff` are preserved. This covers GitHub, GitLab, Bitbucket, and compatible self-hosted repository URLs. Commit identifiers are hexadecimal short/full IDs from 7 to 64 characters; a branch name such as `main` is rejected. Duplicate URLs are deduplicated and moved to the front.
-- `record_task_run({ task_path, section_id, item_id, run_id, model?, duration_seconds?, total_tokens?, expected_revision })` records telemetry for one model run. `duration_seconds` is cumulative for that run and `total_tokens` is the total attributed to it; omit unavailable values. Retrying the same `run_id` updates the record, and omitted fields preserve values already stored for that run.
+- `record_task_run({ task_path, section_id, item_id, run_id, model?, duration_seconds?, total_tokens?, input_tokens?, cached_input_tokens?, cache_write_input_tokens?, output_tokens?, reasoning_output_tokens?, expected_revision })` records telemetry for one model run. Values are cumulative for that run. Retrying the same `run_id` updates only supplied fields, and omitted fields preserve values already stored for that run.
 - `delete_task_item({ task_path, section_id, item_id, expected_revision })` and `delete_task_section({ task_path, section_id, expected_revision })` remove document content and return the new document.
 
 For example, after `read_task` returns a current revision, record a run on item `RC1-001` like this:
@@ -102,6 +102,26 @@ For example, after `read_task` returns a current revision, record a run on item 
 When work is committed outside Selarite, use the task code in the subject, for example `RC32-001 <description>`. Selarite links existing commits but does not create commits or push them.
 
 Every mutation requires the latest revision returned by `read_task` or the preceding mutation. A revision conflict means another edit was saved; read the document again before retrying. Task MCP tools do not edit note text or the legacy task directory.
+
+### Import a Codex turn
+
+After a Codex turn completes, use its local session journal and the exact `turn_id` from the matching `task_started` and `task_complete` events. Preview the difference between the cumulative usage before and after that turn:
+
+```sh
+node scripts/record-codex-task-run.mjs \
+  --transcript "$journal" --turn-id "$turn_id" --dry-run
+```
+
+Record the same turn against one task item using the executable path from **Settings → MCP**. The command reads the fresh task revision and uses a run ID derived from the turn ID, so repeating it for the same item updates the same entry.
+
+```sh
+node scripts/record-codex-task-run.mjs \
+  --transcript "$journal" --turn-id "$turn_id" \
+  --server "$selarite_executable" --library "$library" \
+  --task-path "Plans/Roadmap.md" --section-id "RC1" --item-id "RC1-001"
+```
+
+Each import attributes the whole selected turn to the specified item. Import turns that were dedicated to that item. The collector checks the local JSONL format used by Codex 0.171.0-alpha.13.2 and requires a completed turn with a usable baseline and usage sample.
 
 ## Documentation
 
