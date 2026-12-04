@@ -311,6 +311,11 @@ fn default_task_priority() -> String {
 pub struct TaskItem {
     #[serde(default)]
     pub id: String,
+    /// Stable UUID used by Selarite links. Unlike the local display ID, this
+    /// survives edits and moves between sections/folders; recreated items get
+    /// a new UUID so stale links cannot bind to them.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub uuid: String,
     pub title: String,
     #[serde(default = "default_task_status")]
     pub status: String,
@@ -368,6 +373,7 @@ impl Default for TaskItem {
     fn default() -> Self {
         Self {
             id: String::new(),
+            uuid: String::new(),
             title: String::new(),
             status: default_task_status(),
             tags: Vec::new(),
@@ -405,6 +411,16 @@ struct TaskFileHeader {
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     type_discriminator: Option<String>,
     title: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sources: Vec<super::SourceEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    subtopics: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    created: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    updated: String,
     #[serde(default)]
     sections: Vec<TaskSection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -428,6 +444,11 @@ pub struct TaskDocument {
     pub id: String,
     pub path: String,
     pub title: String,
+    pub tags: Vec<String>,
+    pub sources: Vec<super::SourceEntry>,
+    pub subtopics: Vec<String>,
+    pub created: String,
+    pub updated: String,
     pub revision: String,
     pub sections: Vec<TaskSection>,
     /// Markdown outside the task frontmatter. This is not interpreted by the
@@ -618,6 +639,28 @@ fn normalize_task_item(item: &mut TaskItem) -> Result<(), String> {
     Ok(())
 }
 
+fn assign_missing_item_uuids(header: &mut TaskFileHeader) -> Result<bool, String> {
+    let mut seen = HashSet::new();
+    for item in header.sections.iter().flat_map(|section| section.items.iter()) {
+        if item.uuid.is_empty() { continue; }
+        let uuid = Uuid::parse_str(&item.uuid)
+            .map_err(|_| format!("Invalid task item UUID: {}", item.uuid))?;
+        if !seen.insert(uuid) {
+            return Err(format!("Duplicate task item UUID: {uuid}"));
+        }
+    }
+    let mut changed = false;
+    for item in header.sections.iter_mut().flat_map(|section| section.items.iter_mut()) {
+        if item.uuid.is_empty() {
+            let mut uuid = Uuid::new_v4();
+            while !seen.insert(uuid) { uuid = Uuid::new_v4(); }
+            item.uuid = uuid.to_string();
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
 pub(super) fn validate_commit_url(value: &str) -> Result<(), String> {
     let parsed = reqwest::Url::parse(value)
         .map_err(|_| "Commit URL must be a valid HTTP(S) URL.".to_owned())?;
@@ -646,6 +689,14 @@ pub(super) fn validate_commit_url(value: &str) -> Result<(), String> {
         || !id.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
         return Err("Commit URL must include a valid commit identifier.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn validate_external_url(value: &str) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(value).map_err(|_| "Source URL must be a valid HTTP(S) URL.".to_owned())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none_or(str::is_empty) || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Source URL must be a valid HTTP(S) URL without credentials.".into());
     }
     Ok(())
 }
@@ -1030,6 +1081,11 @@ fn task_document_from_source(relative: &Path, source: &str) -> Result<TaskDocume
         id: header.id.unwrap_or_default(),
         path: relative.to_string_lossy().into_owned(),
         title: header.title,
+        tags: header.tags,
+        sources: header.sources,
+        subtopics: header.subtopics,
+        created: header.created,
+        updated: header.updated,
         revision: revision(source),
         sections: header.sections,
         body: body.to_owned(),
@@ -1053,7 +1109,7 @@ pub(super) fn task_code_matches_for_search(
 
 fn task_document_from_header(relative: &Path, source: &str, mut header: TaskFileHeader, body: &str) -> Result<TaskDocument, String> {
     normalize_task_document(&mut header, false)?;
-    Ok(TaskDocument { id: header.id.unwrap_or_default(), path: relative.to_string_lossy().into_owned(), title: header.title, revision: revision(source), sections: header.sections, body: body.to_owned() })
+    Ok(TaskDocument { id: header.id.unwrap_or_default(), path: relative.to_string_lossy().into_owned(), title: header.title, tags: header.tags, sources: header.sources, subtopics: header.subtopics, created: header.created, updated: header.updated, revision: revision(source), sections: header.sections, body: body.to_owned() })
 }
 
 fn render_task_document(header: &TaskFileHeader, body: &str) -> Result<String, String> {
@@ -1066,12 +1122,59 @@ fn render_task_document(header: &TaskFileHeader, body: &str) -> Result<String, S
 fn read_identified_task(file: &Path) -> Result<String, String> {
     let source = fs::read_to_string(file).map_err(io_error)?;
     let (_, _, replacement) = document_identity(&source)?;
-    if let Some(replacement) = replacement {
-        write_atomic(file, &replacement)?;
-        Ok(replacement)
-    } else {
-        Ok(source)
+    let mut updated = replacement.unwrap_or_else(|| source.clone());
+    let (mut header, body) = task_body_and_header(&updated)?;
+    if assign_missing_item_uuids(&mut header)? {
+        let uuids = header.sections.iter().flat_map(|section| section.items.iter())
+            .map(|item| (item.id.clone(), item.uuid.clone())).collect::<HashMap<_, _>>();
+        let candidate = insert_item_uuids(&updated, &uuids)?;
+        let verified = task_body_and_header(&candidate).ok().is_some_and(|(candidate_header, _)| {
+            candidate_header.sections.iter().flat_map(|section| section.items.iter())
+                .all(|item| uuids.get(&item.id).is_none_or(|uuid| item.uuid == *uuid))
+        });
+        updated = if verified { candidate } else { render_task_document(&header, body)? };
     }
+    if updated != source { write_atomic(file, &updated)?; }
+    Ok(updated)
+}
+
+fn insert_item_uuids(source: &str, uuids: &HashMap<String, String>) -> Result<String, String> {
+    let (opening, rest) = source.split_once('\n').ok_or("Missing task frontmatter.")?;
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        if line.trim_end() == "+++" {
+            let mut document = rest[..offset].parse::<toml_edit::DocumentMut>()
+                .map_err(|error| format!("Invalid task frontmatter: {error}"))?;
+            if let Some(sections) = document.get_mut("sections").and_then(|item| item.as_array_mut()) {
+                for section in sections.iter_mut().filter_map(|item| item.as_inline_table_mut()) {
+                    if let Some(items) = section.get_mut("items").and_then(|item| item.as_array_mut()) {
+                        for item in items.iter_mut().filter_map(|item| item.as_inline_table_mut()) {
+                            let Some(id) = item.get("id").and_then(|value| value.as_str()) else { continue; };
+                            if let Some(uuid) = uuids.get(id) { item.insert("uuid", toml_edit::Value::from(uuid.clone())); }
+                        }
+                    }
+                }
+            } else if let Some(sections) = document.get_mut("sections").and_then(|item| item.as_array_of_tables_mut()) {
+                for section in sections.iter_mut() {
+                    if let Some(items) = section.get_mut("items").and_then(|item| item.as_array_mut()) {
+                        for item in items.iter_mut().filter_map(|item| item.as_inline_table_mut()) {
+                            let Some(id) = item.get("id").and_then(|value| value.as_str()) else { continue; };
+                            if let Some(uuid) = uuids.get(id) { item.insert("uuid", toml_edit::Value::from(uuid.clone())); }
+                        }
+                    } else if let Some(items) = section.get_mut("items").and_then(|item| item.as_array_of_tables_mut()) {
+                        for item in items.iter_mut() {
+                            let Some(id) = item.get("id").and_then(|value| value.as_str()) else { continue; };
+                            if let Some(uuid) = uuids.get(id) { item["uuid"] = toml_edit::value(uuid.clone()); }
+                        }
+                    }
+                }
+            }
+            let newline = if source.starts_with("+++\r\n") { "\r\n" } else { "\n" };
+            return Ok(format!("{opening}{newline}{document}{line}{}", &rest[offset + line.len()..]));
+        }
+        offset += line.len();
+    }
+    Err("Unclosed task frontmatter.".into())
 }
 
 fn load_task_document(root: &Path, path: &str) -> Result<(PathBuf, TaskDocument, String), String> {
@@ -1176,6 +1279,32 @@ pub(super) fn list_documents(root: &Path) -> Result<Vec<TaskDocumentSummary>, St
 pub(super) fn get_document(root: &Path, path: &str) -> Result<TaskDocument, String> {
     let _marker = with_task_lock(root)?;
     Ok(load_task_document(root, path)?.1)
+}
+
+/// Resolve a document UUID without walking through the public list operation.
+/// The initial raw scan is read-only, so a link lookup never migrates every
+/// task in the library; only the matched document is then loaded under the
+/// existing marker lock.
+pub(super) fn get_document_by_uuid(root: &Path, uuid: Uuid) -> Result<TaskDocument, String> {
+    let _marker = with_task_lock(root)?;
+    let mut paths = Vec::new();
+    collect_task_document_paths(root, &mut paths)?;
+    let mut matches = Vec::new();
+    for path in paths {
+        let source = fs::read_to_string(&path).map_err(io_error)?;
+        let Ok((header, _)) = task_body_and_header(&source) else { continue; };
+        if header.id.as_deref().is_some_and(|value| Uuid::parse_str(value).ok() == Some(uuid)) {
+            matches.push(path);
+        }
+    }
+    match matches.as_slice() {
+        [path] => {
+            let relative = path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned();
+            Ok(load_task_document(root, &relative)?.1)
+        }
+        [] => Err("Unknown or deleted task document UUID.".into()),
+        _ => Err("Task document UUID is ambiguous in this library.".into()),
+    }
 }
 
 pub(super) fn find_items_by_code(
@@ -1318,12 +1447,18 @@ pub(super) fn create_document(
             "A note or task document with this title already exists in this folder.".into(),
         );
     }
+    let timestamp = super::now()?;
     let header = TaskFileHeader {
         id: Some(Uuid::new_v4().to_string()),
         preserve_section_codes: false,
         kind: TASK_KIND.to_owned(),
         type_discriminator: None,
         title: title.to_owned(),
+        tags: Vec::new(),
+        sources: Vec::new(),
+        subtopics: Vec::new(),
+        created: timestamp.clone(),
+        updated: timestamp,
         sections: Vec::new(),
         default_code_state: None,
         extra: BTreeMap::new(),
@@ -1355,8 +1490,10 @@ where
     // an old document never silently renumbers surviving items.
     if prefix == "P" && !header.preserve_section_codes { assign_missing_codes(&mut header); }
     mutate(&mut header, &mut body)?;
+    header.updated = super::now()?;
     header.kind = TASK_KIND.to_owned();
     normalize_task_document(&mut header, true)?;
+    assign_missing_item_uuids(&mut header)?;
     if header.preserve_section_codes {
         let mut state = load_code_state(root)?;
         allocate_after_move(&mut header, &prefix, &mut state)?;
@@ -1394,6 +1531,22 @@ pub(super) fn add_section(
     })
 }
 
+pub(super) fn update_metadata(
+    root: &Path,
+    path: &str,
+    tags: Vec<String>,
+    sources: Vec<super::SourceEntry>,
+    subtopics: Vec<String>,
+    expected_revision: &str,
+) -> Result<TaskDocument, String> {
+    update_document(root, path, Some(expected_revision), move |header, _| {
+        header.tags = tags;
+        header.sources = sources;
+        header.subtopics = subtopics;
+        Ok(())
+    })
+}
+
 pub(super) fn save_item(
     root: &Path,
     path: &str,
@@ -1410,6 +1563,7 @@ pub(super) fn save_item(
             .ok_or("This task section no longer exists.")?;
         if item.id.is_empty() {
             item.id = String::new();
+            item.uuid.clear();
             item.code.clear();
             item.aliases.clear();
             // Runs belong to the stable item identity. A normal save that
@@ -1423,9 +1577,17 @@ pub(super) fn save_item(
                 .flat_map(|section| section.items.iter())
                 .find(|existing| existing.id == item.id)
                 .map(|existing| existing.runs.clone());
+            let existing_uuid = header
+                .sections
+                .iter()
+                .flat_map(|section| section.items.iter())
+                .find(|existing| existing.id == item.id)
+                .map(|existing| existing.uuid.clone())
+                .unwrap_or_default();
             // Editing or moving an existing item carries its history forward;
             // the ordinary item-save payload cannot replace or clone it.
             item.runs = existing_runs.unwrap_or_default();
+            item.uuid = existing_uuid;
             let old_section = header
                 .sections
                 .iter()
@@ -1685,6 +1847,7 @@ pub(super) fn rename_document(root: &Path, path: &str, name: &str) -> Result<Str
     }
     let (mut header, body) = task_body_and_header(&raw_source)?;
     header.title = name.to_owned();
+    header.updated = super::now()?;
     let rendered = render_task_document(&header, body)?;
     if target != source {
         super::write_atomic_no_replace(&target, &rendered)?;
@@ -1770,6 +1933,25 @@ pub(super) fn save_task_item(
 }
 
 #[tauri::command]
+pub(super) fn update_task_metadata(
+    path: String,
+    document_path: String,
+    tags: Vec<String>,
+    sources: Vec<super::SourceEntry>,
+    subtopics: Vec<String>,
+    expected_revision: String,
+) -> Result<TaskDocument, String> {
+    update_metadata(
+        &task_root_from_path(&path)?,
+        &document_path,
+        tags,
+        sources,
+        subtopics,
+        &expected_revision,
+    )
+}
+
+#[tauri::command]
 pub(super) fn delete_task_section(
     path: String,
     document_path: String,
@@ -1842,6 +2024,43 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn task_metadata_keeps_legacy_body_and_rejects_a_stale_revision() {
+        let lib = Library::new();
+        let path = "Roadmap.md";
+        let id = Uuid::new_v4();
+        let note_id = Uuid::new_v4().to_string();
+        let note_url = format!("selarite://note/{note_id}");
+        let body = "\n# Roadmap\n\nExisting content.\n";
+        fs::write(
+            lib.0.join(path),
+            format!("+++\nkind = \"task\"\nid = \"{id}\"\ntitle = \"Roadmap\"\nowner = \"team\"\n+++\n{body}"),
+        )
+        .unwrap();
+        let old = get_document(&lib.0, path).unwrap();
+        assert!(old.created.is_empty() && old.updated.is_empty());
+        let latest = add_section(&lib.0, path, "Next", Some(&old.revision)).unwrap();
+        assert!(update_metadata(&lib.0, path, vec![], vec![], vec![], &old.revision).is_err());
+        let saved = update_metadata(
+            &lib.0,
+            path,
+            vec!["policy".into()],
+            vec![super::super::SourceEntry { title: "Tech Specs".into(), source: note_url.clone() }],
+            vec![note_id.clone()],
+            &latest.revision,
+        )
+        .unwrap();
+        assert_eq!(saved.revision, get_document(&lib.0, path).unwrap().revision);
+        assert_eq!(saved.id, id.to_string());
+        assert_eq!(saved.body, body);
+        assert_eq!(saved.sections[0].title, "Next");
+        assert_eq!(saved.tags, ["policy"]);
+        assert_eq!(saved.subtopics, [note_id]);
+        assert_eq!(saved.sources[0].source, note_url);
+        assert!(saved.created.is_empty() && !saved.updated.is_empty());
+        assert!(fs::read_to_string(lib.0.join(path)).unwrap().contains("owner = \"team\""));
     }
 
     #[test]
@@ -2129,6 +2348,7 @@ mod tests {
             &second_id,
             TaskItem {
                 id: blocker.id.clone(),
+                uuid: blocker.uuid.clone(),
                 title: blocker.title.clone(),
                 status: blocker.status.clone(),
                 tags: blocker.tags.clone(),
@@ -2173,6 +2393,11 @@ mod tests {
             kind: TASK_KIND.into(),
             type_discriminator: None,
             title: "Large".into(),
+            tags: Vec::new(),
+            sources: Vec::new(),
+            subtopics: Vec::new(),
+            created: String::new(),
+            updated: String::new(),
             sections: vec![TaskSection {
                 id: "S05".into(),
                 code: "P5".into(),
@@ -2216,6 +2441,8 @@ mod tests {
         let target_id = second_section.sections[1].id.clone();
         let moved = save_item(&lib.0, &first.path, &target_id, TaskItem { id: first.sections[0].items[0].id.clone(), title: "A".into(), ..Default::default() }, Some(&second_section.revision)).unwrap();
         assert_eq!(moved.sections[1].items[0].code, "RC3-001");
+        assert!(Uuid::parse_str(&first.sections[0].items[0].uuid).is_ok());
+        assert_eq!(moved.sections[1].items[0].uuid, first.sections[0].items[0].uuid);
         assert!(moved.sections[1].items[0].aliases.iter().any(|alias| alias == "RC1-001"));
         assert_eq!(resolve_item_reference(&moved, "RC1-001").unwrap(), moved.sections[1].items[0].id);
     }

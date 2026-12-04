@@ -17,13 +17,14 @@ import {
   Copy,
   Filter,
   GitCommit,
+  Link2,
   Plus,
   Search,
   Trash2,
   X,
 } from "lucide-react";
 import PopoverSelect from "./PopoverSelect";
-import { openTaskCommit } from "./desktop";
+import { openTaskCommit, type SourceEntry } from "./desktop";
 import { TaskRunDetails, TaskRunUsage } from "./TaskRunUsage";
 import "./task-dashboard.css";
 
@@ -45,6 +46,7 @@ export type TaskRun = {
 };
 export type TaskItem = {
   id: string;
+  uuid: string;
   /** Stable public display code (for example P1-001); id remains the storage key. */
   code: string;
   title: string;
@@ -61,6 +63,11 @@ export type TaskDocument = {
   id: string;
   path: string;
   title: string;
+  tags: string[];
+  sources: SourceEntry[];
+  subtopics: string[];
+  created: string;
+  updated: string;
   revision: string;
   sections: TaskSection[];
   body: string;
@@ -140,6 +147,7 @@ const copy = {
     openCommit: "Open commit",
     invalidCommitUrl: "Enter a valid commit URL",
     noCommits: "No commits linked yet",
+    copyForMcp: "Copy for MCP",
   },
   ru: {
     search: "Название, тег, статус, ID…",
@@ -199,6 +207,7 @@ const copy = {
     openCommit: "Открыть коммит",
     invalidCommitUrl: "Введите корректный URL коммита",
     noCommits: "Связанных коммитов пока нет",
+    copyForMcp: "Копировать для MCP",
   },
 };
 type Labels = typeof copy.en;
@@ -1143,6 +1152,7 @@ type DashboardProps = {
     item: TaskItem,
     expectedRevision: string,
   ) => Promise<void>;
+  onCopyForMcp?: (item: TaskItem) => Promise<void>;
   focusRequest?: { sectionId?: string; itemId?: string; token: number } | null;
   onFocusConsumed?: (token: number) => void;
 };
@@ -1156,6 +1166,7 @@ export function TaskDocumentDashboard(
     onAddSection,
     onDeleteSection,
     onDeleteItem,
+    onCopyForMcp,
     focusRequest,
     onFocusConsumed,
   }: DashboardProps,
@@ -1176,6 +1187,7 @@ export function TaskDocumentDashboard(
     { section: TaskSection; item: TaskItem; revision: string } | null
   >(null);
   const [inlineError, setInlineError] = useState("");
+  const [inlineNotice, setInlineNotice] = useState("");
   const flat = sections.flatMap((section) =>
     section.items.map((item) => ({
       ...item,
@@ -1363,7 +1375,7 @@ export function TaskDocumentDashboard(
     {
       key: "actions",
       header: "",
-      width: pixel((onDeleteItem ? 68 : 38) + 28),
+      width: pixel((onDeleteItem ? 68 : 38) + (onCopyForMcp ? 38 : 0) + 28),
       renderCell: (item: TaskItem) => (
         <span className="task-section-actions task-item-actions">
           <CommitPopover
@@ -1383,6 +1395,23 @@ export function TaskDocumentDashboard(
               if (owner) openEditor(owner.section, owner.item, true);
             }}
           />
+          {onCopyForMcp && (
+            <Button
+              label={labels.copyForMcp}
+              tooltip={labels.copyForMcp}
+              variant="ghost"
+              size="sm"
+              isIconOnly
+              icon={<Link2 size={15} />}
+              onClick={() => {
+                setInlineError("");
+                setInlineNotice("");
+                void onCopyForMcp(item)
+                  .then(() => setInlineNotice(labels.copyForMcp + " ✓"))
+                  .catch((reason) => setInlineError(String(reason)));
+              }}
+            />
+          )}
           {onDeleteItem && (
             <Button
               label={labels.deleteTask}
@@ -1667,6 +1696,7 @@ export function TaskDocumentDashboard(
           save={async (draft, original) => {
             const item = {
               id: original?.id ?? "",
+              uuid: original?.uuid ?? "",
               code: original?.code ?? "",
               title: draft.title,
               status: draft.status,
@@ -1734,6 +1764,7 @@ export function TaskDocumentDashboard(
         />
       )}
       {inlineError && <p className="task-error" role="alert">{inlineError}</p>}
+      {inlineNotice && <p className="task-notice" role="status">{inlineNotice}</p>}
     </section>
   );
 }

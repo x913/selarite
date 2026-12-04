@@ -297,6 +297,7 @@ fn cross_prefix_move_preserves_stored_task_history_and_mutations() {
         let doc = tasks::get_document(&library.0, &moved.path).unwrap();
         assert_eq!(doc.id, document.id);
         assert_eq!(doc.sections[0].items[0].code, item.code);
+        assert_eq!(doc.sections[0].items[0].uuid, item.uuid);
         let changed =
             tasks::add_section(&library.0, &doc.path, "Next", Some(&doc.revision)).unwrap();
         let kept = &changed.sections[0].items[0];

@@ -36,6 +36,15 @@ const calloutIcon = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="
 const calloutMenuIcon = (emoji: string) => `<span style="font-size:18px;line-height:1">${emoji}</span>`;
 const drawingIcon = '<svg data-selarite-drawing-icon="true" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="m4 17 4-4 3 3 5-6 4 5v3H4v-1Zm1-9h14v2H5V8Zm0 12h14v2H5v-2Z"/></svg>';
 const internalLink = /^selarite:\/\/(note|task)\/([a-f0-9-]+)$/i;
+const pastedInternalMarkdownLink = /^\[((?:\\.|[^\]\\])*)\]\(selarite:\/\/(note|task)\/([a-f0-9-]+)\)$/i;
+
+function parsePastedInternalMarkdownLink(value: string): { label: string; href: string } | null {
+  const match = value.trim().match(pastedInternalMarkdownLink);
+  if (!match) return null;
+  const [, encodedLabel, kind, id] = match;
+  const label = encodedLabel.replace(/\\([\\\[\]])/g, '$1');
+  return label ? { label, href: `selarite://${kind.toLowerCase()}/${id}` } : null;
+}
 
 export default function MilkdownEditor({ content, onChange, linkTargets, onOpenLink, notePath, resolveDrawingPreview, onDraw, ref }: Props) {
   const editorRoot = useRef<HTMLDivElement>(null);
@@ -164,7 +173,23 @@ export default function MilkdownEditor({ content, onChange, linkTargets, onOpenL
       editor.editor.action(ctx => beginDrawing(ctx, onDrawRef.current, () => editorRef.current?.getMarkdown()));
     };
     mount.addEventListener('keydown', drawingShortcut);
-
+    const pasteInternalMarkdownLink = (event: ClipboardEvent) => {
+      if (!(event.target instanceof Node) || event.clipboardData?.types.includes('text/html')) return;
+      const target = event.target;
+      const parsed = parsePastedInternalMarkdownLink(event.clipboardData?.getData('text/plain') ?? '');
+      if (!parsed) return;
+      editor.editor.action(ctx => {
+        const view = ctx.get(editorViewCtx);
+        if (!view.editable || !view.dom.contains(target)) return;
+        if (view.state.selection.$from.parent.type.name === 'code_block') return;
+        event.preventDefault();
+        const { from, to } = view.state.selection;
+        const mark = linkSchema.type(ctx).create({ href: parsed.href, title: null });
+        view.dispatch(view.state.tr.insertText(parsed.label, from, to).addMark(from, from + parsed.label.length, mark).scrollIntoView());
+        view.focus();
+      });
+    };
+    mount.addEventListener('paste', pasteInternalMarkdownLink, true);
     const refreshDrawing = (event: Event) => {
       const detail = (event as CustomEvent<{ drawingId: string; svg: string }>).detail;
       if (!detail) return;
@@ -207,6 +232,7 @@ export default function MilkdownEditor({ content, onChange, linkTargets, onOpenL
       if (editorRef.current === editor) editorRef.current = null;
       mount.removeEventListener('click', openInternalLink);
       mount.removeEventListener('keydown', drawingShortcut);
+      mount.removeEventListener('paste', pasteInternalMarkdownLink, true);
       window.removeEventListener('selarite-drawing-saved', refreshDrawing);
       mount.replaceChildren();
       void editor.destroy();

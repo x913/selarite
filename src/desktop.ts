@@ -29,6 +29,7 @@ export type LibraryEntry = {
   path: string;
   name: string;
   kind: 'folder' | 'note' | 'task';
+  id?: string;
   children: LibraryEntry[];
 };
 export type WorkspaceSession = {
@@ -182,6 +183,9 @@ export async function createTask(path: string, parentPath: string, title: string
 export async function readTask(path: string, taskPath: string): Promise<TaskDocument> {
   return invoke<TaskDocument>('get_task_document', { path, documentPath: taskPath });
 }
+export async function updateTaskMetadata(path: string, documentPath: string, metadata: Pick<TaskDocument, 'tags' | 'sources' | 'subtopics'>, expectedRevision: string): Promise<TaskDocument> {
+  return invoke<TaskDocument>('update_task_metadata', { path, documentPath, ...metadata, expectedRevision });
+}
 
 export async function readNote(path: string, notePath: string): Promise<NoteDocument> {
   return invoke<NoteDocument>('read_note', { path, notePath });
@@ -234,6 +238,7 @@ export async function deleteFolder(path: string, folderPath: string): Promise<vo
 export async function createFolder(path: string, parentPath: string, name: string): Promise<string> { return invoke<string>('create_folder', { path, parentPath, name }); }
 export async function revealInFinder(path: string, entryPath: string): Promise<void> { return invoke<void>('reveal_in_finder', { path, entryPath }); }
 export async function openTaskCommit(url: string): Promise<void> { return invoke<void>('open_task_commit', { url }); }
+export async function openExternalUrl(url: string): Promise<void> { return invoke<void>('open_external_url', { url }); }
 export async function getFolderTaskPrefix(path: string, folderPath: string): Promise<{ prefix: string | null; effectivePrefix: string }> {
   return invoke('get_folder_task_prefix', { path, folderPath });
 }

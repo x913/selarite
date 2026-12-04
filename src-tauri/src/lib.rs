@@ -166,6 +166,8 @@ struct LibraryEntry {
     path: String,
     name: String,
     kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
     children: Vec<LibraryEntry>,
 }
 
@@ -190,7 +192,7 @@ struct NoteMetadata {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SourceEntry {
+pub(crate) struct SourceEntry {
     title: String,
     source: String,
 }
@@ -2038,6 +2040,7 @@ fn entry_tree(root: &Path, current: &Path) -> Result<Vec<LibraryEntry>, String> 
                     .into_owned(),
                 name,
                 kind: "folder".to_owned(),
+                id: None,
                 children: entry_tree(root, &path)?,
             });
         } else if file_type.is_file()
@@ -2052,6 +2055,11 @@ fn entry_tree(root: &Path, current: &Path) -> Result<Vec<LibraryEntry>, String> 
             } else {
                 "note"
             };
+            let id = if kind == "task" {
+                tasks::parse_task_document_for_search(Path::new(""), &source).ok().map(|document| document.id)
+            } else {
+                parse_note(&source, &name).metadata.id.into()
+            };
             result.push(LibraryEntry {
                 path: path
                     .strip_prefix(root)
@@ -2060,6 +2068,7 @@ fn entry_tree(root: &Path, current: &Path) -> Result<Vec<LibraryEntry>, String> 
                     .into_owned(),
                 name: name.trim_end_matches(".md").to_owned(),
                 kind: kind.to_owned(),
+                id,
                 children: Vec::new(),
             });
         }
@@ -2674,7 +2683,16 @@ fn reveal_in_finder(path: String, entry_path: String) -> Result<(), String> {
 #[tauri::command]
 async fn open_task_commit(url: String) -> Result<(), String> {
     tasks::validate_commit_url(&url)?;
+    open_url_in_browser(url, "commit").await
+}
 
+#[tauri::command]
+async fn open_external_url(url: String) -> Result<(), String> {
+    tasks::validate_external_url(&url)?;
+    open_url_in_browser(url, "source").await
+}
+
+async fn open_url_in_browser(url: String, kind: &'static str) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(target_os = "macos")]
         let mut command = {
@@ -2697,17 +2715,17 @@ async fn open_task_commit(url: String) -> Result<(), String> {
 
         let status = command
             .status()
-            .map_err(|error| format!("Could not open commit URL: {error}"))?;
+            .map_err(|error| format!("Could not open {kind} URL: {error}"))?;
         if status.success() {
             Ok(())
         } else {
             Err(format!(
-                "Could not open commit URL: launcher exited with {status}"
+                "Could not open {kind} URL: launcher exited with {status}"
             ))
         }
     })
     .await
-    .map_err(|error| format!("Could not open commit URL: {error}"))?
+    .map_err(|error| format!("Could not open {kind} URL: {error}"))?
 }
 
 #[tauri::command]
@@ -3056,7 +3074,7 @@ pub mod mcp {
 
     #[derive(Debug, Deserialize, schemars::JsonSchema)]
     pub struct TaskPathParams {
-        /// Library-relative path of a task document, for example "Plans/Roadmap.md".
+        /// Library-relative path of a task document, for example "Plans/Roadmap.md". Read_task additionally accepts a strict Selarite UUID URL in this field.
         pub task_path: String,
     }
 
@@ -3189,8 +3207,40 @@ pub mod mcp {
             indexed_summaries(&self.library_root)
         }
 
+        fn read_note_by_reference(&self, value: &str) -> Result<NoteDocument, String> {
+            let parsed = reqwest::Url::parse(value).map_err(|_| "Invalid Selarite URL.".to_owned())?;
+            if parsed.scheme() != "selarite" || parsed.host_str() != Some("note")
+                || parsed.port().is_some() || !parsed.username().is_empty()
+                || parsed.password().is_some() || parsed.query().is_some()
+                || parsed.fragment().is_some()
+            { return Err("Expected selarite://note/<UUID>.".into()); }
+            let segments = parsed.path_segments().map(|s| s.collect::<Vec<_>>()).unwrap_or_default();
+            let id = segments.first().filter(|_| segments.len() == 1).ok_or("Expected selarite://note/<UUID>.")?;
+            let id = Uuid::parse_str(id).map_err(|_| "Invalid note UUID.")?;
+            let mut files = Vec::new();
+            collect_note_paths(&self.library_root, &mut files)?;
+            let mut matches = Vec::new();
+            for file in files {
+                let relative = file.strip_prefix(&self.library_root).unwrap_or(&file).to_string_lossy().into_owned();
+                if let Ok(note) = read_note_from_library(&self.library_root, &relative) {
+                    if Uuid::parse_str(&note.metadata.id).ok() == Some(id) {
+                        matches.push(note);
+                    }
+                }
+            }
+            if matches.len() > 1 {
+                return Err("Note UUID is ambiguous in this library.".into());
+            }
+            matches.pop().ok_or_else(|| "Unknown or deleted note UUID.".into())
+        }
+
         fn note_json(&self, note_path: &str) -> Result<serde_json::Value, String> {
-            let note = read_note_from_library(&self.library_root, note_path)?;
+            let _marker = tasks::with_task_lock(&self.library_root)?;
+            let note = if note_path.starts_with("selarite://") {
+                self.read_note_by_reference(note_path)?
+            } else {
+                read_note_from_library(&self.library_root, note_path)?
+            };
             Ok(serde_json::json!({
                 "path": note.path,
                 "content": note.content,
@@ -3247,10 +3297,40 @@ pub mod mcp {
         }
 
         #[tool(
-            description = "Read one task document by library-relative path, including its title, body, ordered sections, stable item IDs, user-facing item codes, statuses, priorities, tags, prerequisites, attached repository commits (newest first), model runs with optional durationSeconds and totalTokens, and current revision."
+            description = "Read one task document by library-relative path or strict Selarite URL selarite://task/<document UUID>[#item=<item UUID>]. URL lookups are scoped to the connected library. Returns title, body, ordered sections, stable item IDs and UUIDs, user-facing item codes, statuses, priorities, item tags, prerequisites, commits, runs, current real path and revision. Document fields include tags, sources (title and URL), subtopics (note UUIDs), created and updated timestamps. An item URL adds targetItem with sectionId, itemId, uuid, code, and title; use the returned path and revision for path-based mutations."
         )]
         fn read_task(&self, Parameters(params): Parameters<TaskPathParams>) -> String {
-            Self::tool_result(tasks::get_document(&self.library_root, &params.task_path))
+            Self::tool_result((|| {
+                if !params.task_path.starts_with("selarite://") {
+                    return tasks::get_document(&self.library_root, &params.task_path)
+                        .and_then(|document| serde_json::to_value(document).map_err(|error| error.to_string()));
+                }
+                let parsed = reqwest::Url::parse(&params.task_path).map_err(|_| "Invalid Selarite URL.".to_owned())?;
+                if parsed.scheme() != "selarite" || parsed.host_str() != Some("task")
+                    || parsed.port().is_some() || !parsed.username().is_empty()
+                    || parsed.password().is_some() || parsed.query().is_some()
+                { return Err("Expected selarite://task/<UUID>[#item=<UUID>].".into()); }
+                let segments = parsed.path_segments().map(|s| s.collect::<Vec<_>>()).unwrap_or_default();
+                let document_id = segments.first().filter(|_| segments.len() == 1).ok_or("Expected selarite://task/<UUID>[#item=<UUID>].")?;
+                let document_id = Uuid::parse_str(document_id).map_err(|_| "Invalid task document UUID.")?;
+                let target_uuid = match parsed.fragment() {
+                    None => None,
+                    Some(fragment) => {
+                        let value = fragment.strip_prefix("item=").ok_or("Expected task URL fragment #item=<UUID>.")?;
+                        if value.is_empty() { return Err("Task item UUID cannot be empty.".into()); }
+                        Some(Uuid::parse_str(value).map_err(|_| "Invalid task item UUID.")?)
+                    }
+                };
+                let document = tasks::get_document_by_uuid(&self.library_root, document_id)?;
+                let Some(target_uuid) = target_uuid else { return serde_json::to_value(document).map_err(|error| error.to_string()); };
+                let target = document.sections.iter().find_map(|section| section.items.iter().find(|item| Uuid::parse_str(&item.uuid).ok() == Some(target_uuid)).map(|item| serde_json::json!({
+                    "sectionId": section.id, "itemId": item.id, "uuid": item.uuid, "code": item.code, "title": item.title
+                })));
+                let Some(target_item) = target else { return Err("Unknown or deleted task item UUID.".into()); };
+                let mut value = serde_json::to_value(document).map_err(|error| error.to_string())?;
+                value.as_object_mut().ok_or("Task document response is not an object.")?.insert("targetItem".into(), target_item);
+                Ok(value)
+            })())
         }
 
         #[tool(
@@ -3309,6 +3389,7 @@ pub mod mcp {
                     &section_id,
                     tasks::TaskItem {
                         id: String::new(),
+                        uuid: String::new(),
                         title: params.title,
                         status: params.status.unwrap_or_else(|| "planned".to_owned()),
                         tags: params.tags,
@@ -3341,6 +3422,7 @@ pub mod mcp {
                     .ok_or_else(|| format!("Unknown task item: {}", params.item_id))?;
                 let item = tasks::TaskItem {
                     id: existing.id,
+                    uuid: existing.uuid,
                     title: params.title.unwrap_or(existing.title),
                     status: params.status.unwrap_or(existing.status),
                     tags: params.tags.unwrap_or(existing.tags),
@@ -3466,7 +3548,7 @@ pub mod mcp {
         }
 
         #[tool(
-            description = "Read one Selarite Markdown note with its content, tags, sources, dates, and subtopic links. This tool does not modify notes."
+            description = "Read one Selarite Markdown note by library-relative path or strict Selarite URL selarite://note/<UUID>. URL lookups are scoped to the connected library. Returns the real current path, content, UUID, tags, sources, dates, and subtopic links. This tool does not modify notes."
         )]
         fn read_note(
             &self,
@@ -3868,6 +3950,7 @@ pub fn run() {
             create_folder,
             reveal_in_finder,
             open_task_commit,
+            open_external_url,
             git_overview,
             commit_library_changes,
             push_library,
@@ -3881,6 +3964,7 @@ pub fn run() {
             tasks::create_task_document,
             tasks::add_task_section,
             tasks::save_task_item,
+            tasks::update_task_metadata,
             tasks::delete_task_section,
             tasks::delete_task_item,
             tasks::rename_task_document,

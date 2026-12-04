@@ -2,7 +2,7 @@ import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useR
 import { createPortal, flushSync } from 'react-dom';
 import { Button } from '@astryxdesign/core/Button';
 import DOMPurify from 'dompurify';
-import { ArrowUp, Check, ChevronDown, Columns2, FileText, FolderOpen, FolderPlus, Globe2, ListChecks, PanelLeftClose, PanelLeftOpen, PanelRightOpen, PanelTopClose, PanelTopOpen, PlugZap, Plus, Rows3, Save, Settings as SettingsIcon, X } from 'lucide-react';
+import { ArrowUp, Check, ChevronDown, Columns2, FileText, FolderOpen, FolderPlus, Globe2, ListChecks, Pencil, PanelLeftClose, PanelLeftOpen, PanelRightOpen, PanelTopClose, PanelTopOpen, PlugZap, Plus, Rows3, Save, Settings as SettingsIcon, X } from 'lucide-react';
 import { marked } from 'marked';
 import TaskWorkspace from './TaskWorkspace';
 import { getTaskProgress } from './TaskDashboard';
@@ -14,7 +14,7 @@ import MilkdownEditor, { type DrawingRequest, type MilkdownHandle } from './Milk
 import LibrarySearch from './LibrarySearch';
 import LibraryGitPanel from './LibraryGitPanel';
 import { useLibraryDocumentDrag } from './useLibraryDocumentDrag';
-import { chatWithNote, clearNoteChat, countNoteContext, createFlashcard, createFolder, createLibraryTag, createNote, createTask, deleteFolder, deleteNote, deleteTask, getFolderTaskPrefix, getGitOverview, getLibraryLinkTargets, getLibraryTags, getLibraryTemplates, getLibraryTree, getLlmModels, getLlmSettings, getMcpConnectionConfig, getNoteChat, getNoteSummaries, getRecentNotes, getStartupState, getWorkspaceSession, moveLibraryDocument, readNote, readTask, renameFolder, renameNote, renameTask, revealInFinder, saveLlmSettings, saveWorkspaceSession, setFolderTaskPrefix, summarizeNoteChat, testLlmConnection, updateFlashcard, writeNote, loadNoteDrawing, saveNoteDrawing, getNoteDrawingPreview, type ChatMessage, type GitOverview, type LibraryEntry, type LibrarySearchResult, type LibrarySummary, type LinkTarget, type LlmSettings, type McpConnectionConfig, type NoteChat, type NoteDocument, type NoteMetadata, type NoteSummary, type RecentLibrary, type RecentNote, type SourceEntry, type TaskDocument, type WorkspaceSession } from './desktop';
+import { chatWithNote, clearNoteChat, countNoteContext, createFlashcard, createFolder, createLibraryTag, createNote, createTask, deleteFolder, deleteNote, deleteTask, getFolderTaskPrefix, getGitOverview, getLibraryLinkTargets, getLibraryTags, getLibraryTemplates, getLibraryTree, getLlmModels, getLlmSettings, getMcpConnectionConfig, getNoteChat, getNoteSummaries, getRecentNotes, getStartupState, getWorkspaceSession, moveLibraryDocument, readNote, readTask, renameFolder, renameNote, renameTask, revealInFinder, saveLlmSettings, saveWorkspaceSession, setFolderTaskPrefix, summarizeNoteChat, testLlmConnection, updateFlashcard, updateTaskMetadata, writeNote, loadNoteDrawing, saveNoteDrawing, getNoteDrawingPreview, openExternalUrl, type ChatMessage, type GitOverview, type LibraryEntry, type LibrarySearchResult, type LibrarySummary, type LinkTarget, type LlmSettings, type McpConnectionConfig, type NoteChat, type NoteDocument, type NoteMetadata, type NoteSummary, type RecentLibrary, type RecentNote, type SourceEntry, type TaskDocument, type WorkspaceSession } from './desktop';
 
 const DrawingCanvas = lazy(() => import('./DrawingCanvas'));
 
@@ -55,6 +55,9 @@ const documentTitle = (content: string) => {
 const parentFolder = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')));
 
 type ContextMenuAction = { label: string; onClick?: () => void; submenu?: ContextMenuAction[] };
+
+const escapeMarkdownLabel = (value: string) => value.replace(/[\\\[\]]/g, '\\$&');
+const normalizeSourceValue = (value: string) => value.trim().match(/^\[(?:\\.|[^\]\\])*\]\((selarite:\/\/[^)]+)\)$/i)?.[1] ?? value;
 
 function ContextMenu({ x, y, actions, onClose }: { x: number; y: number; actions: ContextMenuAction[]; onClose: () => void }) {
   const menuRef = useRef<HTMLDivElement>(null);
@@ -270,40 +273,96 @@ function SubtopicPicker({ currentId, currentTags, existingIds, summaries, onAdd,
   return <div className="subtopic-picker-backdrop" role="presentation"><section className="subtopic-picker" role="dialog" aria-label="Add subtopic"><header><strong>Add subtopic</strong><Button label="Close" variant="ghost" size="sm" isIconOnly icon={<X size={16} />} onClick={onClose} /></header>{suggestions.length > 0 && <section><h2>Suggested by shared tags</h2>{suggestions.slice(0, 6).map(({ summary, shared }) => item(summary, shared))}</section>}<section><h2>Search notes</h2><input autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder="Title or brief" />{query && <div className="subtopic-results">{results.length ? results.map(summary => item(summary)) : <span>No matching notes</span>}</div>}</section></section></div>;
 }
 
-function NoteDetails({ metadata, libraryPath, tags, summaries, notePath, onTags, onSave }: { metadata: NoteMetadata; libraryPath: string; tags: string[]; summaries: NoteSummary[]; notePath: string; onTags: (tags: string[]) => void; onSave: (metadata: NoteMetadata) => void }) {
+type DetailsMetadata = Pick<NoteMetadata, 'id' | 'tags' | 'subtopics' | 'sources' | 'created' | 'updated'>;
+
+function DocumentDetails({
+  metadata, libraryPath, tags, summaries, onTags, onSave, onSourceOpen, onSubtopicOpen,
+}: {
+  metadata: DetailsMetadata;
+  libraryPath: string;
+  tags: string[];
+  summaries: NoteSummary[];
+  onTags: (tags: string[]) => void;
+  onSave: (metadata: DetailsMetadata) => void | Promise<boolean>;
+  onSourceOpen?: (source: SourceEntry) => void;
+  onSubtopicOpen?: (note: NoteSummary) => void;
+}) {
   const [tagQuery, setTagQuery] = useState('');
   const [tagInputOpen, setTagInputOpen] = useState(false);
-  const [sources, setSources] = useState<SourceEntry[]>(metadata.sources);
   const [editingSource, setEditingSource] = useState<number | null>(null);
-  const [sourceDraft, setSourceDraft] = useState<SourceEntry | null>(null);
-  const [newSource, setNewSource] = useState(false);
-  const sourceEditorRef = useRef<HTMLDivElement>(null);
+  const [sourceDraft, setSourceDraft] = useState<SourceEntry>({ title: '', source: '' });
   const [subtopicPickerOpen, setSubtopicPickerOpen] = useState(false);
+  const sourceEditorRef = useRef<HTMLDivElement>(null);
+  const savingSource = useRef(false);
   const matches = tags.filter(tag => tag.toLowerCase().includes(tagQuery.toLowerCase()) && !metadata.tags.includes(tag));
-  const addTag = async (name: string) => { const catalog = await createLibraryTag(libraryPath, name); onTags(catalog); onSave({ ...metadata, tags: [...metadata.tags, catalog.find(tag => tag.toLowerCase() === name.toLowerCase()) ?? name] }); setTagQuery(''); };
-  const beginSourceEdit = (index: number, isNew = false) => { setEditingSource(index); setSourceDraft({ ...sources[index] }); setNewSource(isNew); };
-  const cancelSourceEdit = () => { if (newSource && editingSource !== null) setSources(current => current.filter((_, index) => index !== editingSource)); setEditingSource(null); setSourceDraft(null); setNewSource(false); };
-  const saveSourceEdit = () => {
-    if (editingSource === null || !sourceDraft) return;
-    const next = sources.map((source, index) => index === editingSource ? sourceDraft : source).filter(item => item.title || item.source);
-    setSources(next);
-    onSave({ ...metadata, sources: next });
-    setEditingSource(null);
-    setSourceDraft(null);
-    setNewSource(false);
+  const addTag = async (name: string) => {
+    const catalog = await createLibraryTag(libraryPath, name);
+    onTags(catalog);
+    void onSave({ ...metadata, tags: [...metadata.tags, catalog.find(tag => tag.toLowerCase() === name.toLowerCase()) ?? name] });
+    setTagQuery('');
+  };
+  const beginSourceEdit = (index: number) => {
+    setEditingSource(index);
+    setSourceDraft(metadata.sources[index] ?? { title: '', source: '' });
+  };
+  const saveSourceEdit = async () => {
+    if (editingSource === null || savingSource.current) return;
+    const sources = [...metadata.sources];
+    sources[editingSource] = { ...sourceDraft, source: onSourceOpen ? normalizeSourceValue(sourceDraft.source.trim()) : sourceDraft.source };
+    savingSource.current = true;
+    try {
+      const result = await onSave({ ...metadata, sources: sources.filter(item => item.title || item.source) });
+      if (result !== false) setEditingSource(null);
+    } finally {
+      savingSource.current = false;
+    }
   };
   useEffect(() => {
     if (editingSource === null) return;
     const cancelOnOutsideClick = (event: MouseEvent) => {
-      if (event.target instanceof Node && !sourceEditorRef.current?.contains(event.target)) cancelSourceEdit();
+      if (event.target instanceof Node && !sourceEditorRef.current?.contains(event.target)) setEditingSource(null);
     };
     window.addEventListener('mousedown', cancelOnOutsideClick);
     return () => window.removeEventListener('mousedown', cancelOnOutsideClick);
-  }, [editingSource, newSource, sources, sourceDraft]);
+  }, [editingSource]);
+  const sourceKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      void saveSourceEdit();
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setEditingSource(null);
+    }
+  };
+  const sourceEditor = (index: number) => <div className="source-fields" ref={sourceEditorRef} key={index}>
+    <input value={sourceDraft.title} placeholder="Title" autoFocus onKeyDown={sourceKeyDown} onChange={event => setSourceDraft({ ...sourceDraft, title: event.target.value })} />
+    <input value={sourceDraft.source} placeholder="Source" onKeyDown={sourceKeyDown} onChange={event => setSourceDraft({ ...sourceDraft, source: event.target.value })} />
+  </div>;
   return <><div className="note-details">
     <div className="details-field"><div className="details-section-heading"><span>Tags</span><button className="add-source" type="button" aria-label="Add tag" title="Add tag" onClick={() => setTagInputOpen(true)}><Plus size={16} /></button></div><div className="tag-chips">{metadata.tags.map(tag => <button key={tag} type="button" onClick={() => onSave({ ...metadata, tags: metadata.tags.filter(value => value !== tag) })}>{tag}<X size={12} /></button>)}</div>{tagInputOpen && <><input value={tagQuery} autoFocus onChange={event => setTagQuery(event.target.value)} onKeyDown={event => { if (event.nativeEvent.isComposing) return; if (event.key === 'Enter') { event.preventDefault(); if (tagQuery.trim()) void addTag(tagQuery); setTagInputOpen(false); } }} placeholder="Add tag" />{tagQuery && <div className="tag-options">{matches.map(tag => <button key={tag} type="button" onClick={() => { void addTag(tag); setTagInputOpen(false); }}>{tag}</button>)}{!tags.some(tag => tag.toLowerCase() === tagQuery.trim().toLowerCase()) && <button type="button" onClick={() => { void addTag(tagQuery); setTagInputOpen(false); }}>+ Create “{tagQuery}”</button>}</div>}</>}</div>
-    <div className="details-field"><div className="details-section-heading"><span>Subtopics</span><button className="add-source" aria-label="Add subtopic" title="Add subtopic" onClick={() => setSubtopicPickerOpen(true)}><Plus size={16} /></button></div>{metadata.subtopics.map(id => <div className="subtopic-item" key={id}><span>{summaries.find(summary => summary.id === id)?.title ?? 'Missing note'}</span><button aria-label={`Remove ${id}`} onClick={() => onSave({ ...metadata, subtopics: metadata.subtopics.filter(value => value !== id) })}><X size={14} /></button></div>)}</div>
-    <div className="details-field"><div className="details-section-heading"><span>Sources</span><button className="add-source" type="button" aria-label="Add source" title="Add source" onClick={() => { const blank = { title: '', source: '' }; setSources(current => [...current, blank]); setEditingSource(sources.length); setSourceDraft(blank); setNewSource(true); }}><Plus size={16} /></button></div>{sources.map((item, index) => editingSource === index && sourceDraft ? <div className="source-fields" ref={sourceEditorRef} key={index}><input value={sourceDraft.title} placeholder="Title" autoFocus onKeyDown={event => { if (event.nativeEvent.isComposing) return; if (event.key === 'Enter') { event.preventDefault(); saveSourceEdit(); } if (event.key === 'Escape') { event.preventDefault(); cancelSourceEdit(); } }} onChange={event => setSourceDraft(current => current ? { ...current, title: event.target.value } : current)} /><input value={sourceDraft.source} placeholder="Source" onKeyDown={event => { if (event.nativeEvent.isComposing) return; if (event.key === 'Enter') { event.preventDefault(); saveSourceEdit(); } if (event.key === 'Escape') { event.preventDefault(); cancelSourceEdit(); } }} onChange={event => setSourceDraft(current => current ? { ...current, source: event.target.value } : current)} /></div> : <button className="source-item" type="button" key={index} onClick={() => beginSourceEdit(index)}>{item.title || item.source || 'Untitled source'}</button>)}</div>
+    <div className="details-field">
+      <div className="details-section-heading"><span>Subtopics</span><button className="add-source" type="button" aria-label="Add subtopic" title="Add subtopic" onClick={() => setSubtopicPickerOpen(true)}><Plus size={16} /></button></div>
+      {metadata.subtopics.map(id => {
+        const note = summaries.find(summary => summary.id === id);
+        return <div className="subtopic-item" key={id}>
+          {note && onSubtopicOpen ? <button className="subtopic-link" type="button" onClick={() => onSubtopicOpen(note)}>{note.title}</button> : <span>{note?.title ?? 'Missing note'}</span>}
+          <button type="button" aria-label={`Remove ${note?.title ?? id}`} onClick={() => onSave({ ...metadata, subtopics: metadata.subtopics.filter(value => value !== id) })}><X size={14} /></button>
+        </div>;
+      })}
+    </div>
+    <div className="details-field">
+      <div className="details-section-heading"><span>Sources</span><button className="add-source" type="button" aria-label="Add source" title="Add source" onClick={() => beginSourceEdit(metadata.sources.length)}><Plus size={16} /></button></div>
+      {metadata.sources.map((item, index) => editingSource === index ? sourceEditor(index) : <div className="source-item-row" key={index}>
+        <button className="source-item" type="button" onClick={() => onSourceOpen ? onSourceOpen(item) : beginSourceEdit(index)}>{item.title || item.source || 'Untitled source'}</button>
+        {onSourceOpen && <>
+          <button type="button" className="source-action" aria-label="Edit source" title="Edit source" onClick={() => beginSourceEdit(index)}><Pencil size={14} /></button>
+          <button type="button" className="source-action" aria-label="Remove source" title="Remove source" onClick={() => onSave({ ...metadata, sources: metadata.sources.filter((_, position) => position !== index) })}><X size={14} /></button>
+        </>}
+      </div>)}
+      {editingSource === metadata.sources.length && sourceEditor(editingSource)}
+    </div>
     <div className="read-only-detail"><span>Created</span><strong>{metadata.created ? new Date(metadata.created).toLocaleString() : '—'}</strong></div>
     <div className="read-only-detail"><span>Last changed</span><strong>{metadata.updated ? new Date(metadata.updated).toLocaleString() : '—'}</strong></div>
   </div>{subtopicPickerOpen && <SubtopicPicker currentId={metadata.id} currentTags={metadata.tags} existingIds={metadata.subtopics} summaries={summaries} onAdd={id => { onSave({ ...metadata, subtopics: [...metadata.subtopics, id] }); setSubtopicPickerOpen(false); }} onClose={() => setSubtopicPickerOpen(false)} />}</>;
@@ -571,6 +630,7 @@ function Workspace({ library }: { library: LibrarySummary }) {
   const [newItemPopover, setNewItemPopover] = useState<string | null>(null);
   const rootCreateAnchor = useRef<HTMLSpanElement>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [contextEntry, setContextEntry] = useState<{ entry: LibraryEntry; x: number; y: number } | null>(null);
   const [folderProperties, setFolderProperties] = useState<string | null>(null);
   const [taskFocusRequest, setTaskFocusRequest] = useState<TaskFocusRequest | null>(null);
@@ -1012,12 +1072,73 @@ function Workspace({ library }: { library: LibrarySummary }) {
     setNote(current => current ? { ...current, metadata } : current);
     setNoteSummaries(current => current.map(summary => summary.id === metadata.id ? { ...summary, title: metadata.title, tags: metadata.tags, subtopics: metadata.subtopics } : summary));
   };
+  const updateCurrentTaskMetadata = async (currentTask: TaskDocument, { tags, sources, subtopics }: DetailsMetadata) => {
+    try {
+      const saved = await writeTask(() => updateTaskMetadata(library.path, currentTask.path, { tags, sources, subtopics }, currentTask.revision));
+      setTask(current => current?.id === saved.id && current.revision === currentTask.revision ? saved : current);
+      return true;
+    } catch (reason) {
+      setError(String(reason));
+      return false;
+    }
+  };
+  const openTaskSource = async (entry: SourceEntry) => {
+    const address = normalizeSourceValue(entry.source.trim());
+    const reference = address.match(/^selarite:\/\/(note|task)\/([0-9a-f-]{36})(?:#item=([0-9a-f-]{36}))?$/i);
+    try {
+      if (!reference) {
+        await openExternalUrl(address);
+        return;
+      }
+      const [, kind, id, itemUuid] = reference;
+      const target = availableLinkTargets.find(candidate => candidate.kind === kind.toLowerCase() && candidate.id.toLowerCase() === id.toLowerCase());
+      if (!target) throw new Error('This linked document is missing from the library.');
+      if (target.kind === 'note') {
+        await openNote(target.path);
+      } else if (itemUuid) {
+        const linked = await readTask(library.path, target.path);
+        for (const section of linked.sections) {
+          const item = section.items.find(candidate => candidate.uuid.toLowerCase() === itemUuid.toLowerCase());
+          if (item) {
+            await openTask(target.path, true, { documentPath: target.path, sectionId: section.id, itemId: item.id, token: Date.now() + Math.random() });
+            return;
+          }
+        }
+        throw new Error('This linked task item is missing from the document.');
+      } else {
+        await openTask(target.path);
+      }
+    } catch (reason) {
+      setError(String(reason));
+    }
+  };
   const openContext = (event: React.MouseEvent, entry: LibraryEntry) => { event.preventDefault(); setContextEntry({ entry, x: event.clientX, y: event.clientY }); };
   const closeContext = () => setContextEntry(null);
   const contextActions = (entry: LibraryEntry): ContextMenuAction[] => {
     const reveal = () => { void revealInFinder(library.path, entry.path).catch(reason => setError(String(reason))); };
     const rename = () => setFileAction({ kind: entry.kind === 'folder' ? 'renameFolder' : 'rename', entry });
     const remove = () => setFileAction({ kind: 'delete', entry });
+    const copyText = (value: string, notice: string) => {
+      void navigator.clipboard.writeText(value)
+        .then(() => { setError(null); setNotice(notice); })
+        .catch(reason => setError(String(reason)));
+    };
+    const copyPath = () => copyText(entry.path, 'Copied Path');
+    const copyWithUuid = (format: 'mcp' | 'markdown') => {
+      const id = entry.id || availableLinkTargets.find(target => target.kind === entry.kind && target.path === entry.path)?.id;
+      if (!id) {
+        setError('This document has no stable MCP UUID yet. Open it once and try again.');
+        return;
+      }
+      const tool = entry.kind === 'note' ? 'read_note' : 'read_task';
+      const field = entry.kind === 'note' ? 'note_path' : 'task_path';
+      const url = `selarite://${entry.kind}/${id}`;
+      if (format === 'mcp') {
+        copyText(`Use Selarite MCP ${tool} with {"${field}":"${url}"}`, 'Copied MCP Reference');
+      } else {
+        copyText(`[${escapeMarkdownLabel(entry.name)}](${url})`, 'Copied Markdown Link');
+      }
+    };
     if (entry.kind === 'folder') {
       const create = (kind: 'note' | 'task' | 'folder') => {
         setNewItemParent(entry.path);
@@ -1036,6 +1157,11 @@ function Workspace({ library }: { library: LibrarySummary }) {
     }
     return [
       { label: 'Manage', submenu: [{ label: 'Rename', onClick: rename }, { label: 'Delete', onClick: remove }] },
+      { label: 'Copy', submenu: [
+        { label: 'Path', onClick: copyPath },
+        { label: 'MCP Reference', onClick: () => copyWithUuid('mcp') },
+        { label: 'Markdown Link', onClick: () => copyWithUuid('markdown') },
+      ] },
       { label: 'Reveal in Finder', onClick: reveal },
     ];
   };
@@ -1258,7 +1384,7 @@ function Workspace({ library }: { library: LibrarySummary }) {
         />
         {selectedEntry?.path && selectedEntry.path.split('/').map((part, index) => <Fragment key={`${part}-${index}`}><span>/</span><strong>{part.replace(/\.md$/, '')}</strong></Fragment>)}{breadcrumbTaskPath === task?.path && taskProgress && taskProgress.total > 0 && <span className="breadcrumb-progress" title={`${overallProgressLabel}: ${taskProgress.done}/${taskProgress.total} (${taskProgress.percent}%)`} aria-label={`${overallProgressLabel}: ${taskProgress.done}/${taskProgress.total} (${taskProgress.percent}%)`}><span>{`${taskProgress.done}/${taskProgress.total} · ${taskProgress.percent}%`}</span><progress value={taskProgress.done} max={taskProgress.total} aria-label={overallProgressLabel} /></span>}{breadcrumbTaskPath === task?.path && task && <TaskRunUsage items={task.sections.flatMap(section => section.items)} locale={breadcrumbLocale} className="breadcrumb-run-totals" />}
       </nav>
-      <div className="topbar-actions"><Button label="Show note panel" variant="ghost" size="sm" isIconOnly icon={<PanelRightOpen size={18} />} isDisabled={!note || tasksOpen} onClick={() => openPanel('details')} /><Button label="Settings" tooltip="Settings" variant="ghost" size="sm" isIconOnly icon={<SettingsIcon size={18} />} onClick={() => openPanel('settings')} /></div>
+      <div className="topbar-actions"><Button label={tasksOpen ? 'Show task panel' : 'Show note panel'} variant="ghost" size="sm" isIconOnly icon={<PanelRightOpen size={18} />} isDisabled={!note && !task} onClick={() => openPanel('details')} /><Button label="Settings" tooltip="Settings" variant="ghost" size="sm" isIconOnly icon={<SettingsIcon size={18} />} onClick={() => openPanel('settings')} /></div>
     </header>
     <section className="workspace">
       {libraryOpen && <aside
@@ -1323,7 +1449,7 @@ function Workspace({ library }: { library: LibrarySummary }) {
         </section>
       </aside>}
       {task ? <TaskWorkspace path={library.path} document={task} moving={moving} onWrite={writeTask} focusRequest={taskFocusRequest?.documentPath === task?.path ? taskFocusRequest : null} onSnapshot={handleTaskSnapshot} onFocusConsumed={token => setTaskFocusRequest(current => current?.token === token ? null : current)} /> : <section className="document-column" inert={moving || undefined}><section className={`document-area ${splitNote ? `split ${splitOrientation}` : ''}`} ref={documentAreaRef} aria-label="Note editor" inert={drawing ? true : undefined}>{note ? <><NotePane document={note} session={editorSession} editorRef={primaryEditor} split={Boolean(splitNote)} orientation={splitOrientation} toolbarVisible={splitNote ? primaryToolbarVisible : true} style={splitNote ? { flex: `0 0 ${splitRatio}%` } : undefined} linkTargets={availableLinkTargets.filter(target => target.kind !== 'note' || target.path !== note.path)} summaries={noteSummaries} onChange={content => { if (!movingRef.current) setNote(current => current ? { ...current, content } : current); }} onOpenLink={openDocumentLink} onDraw={request => void beginDrawing(note.path, request)} resolveDrawingPreview={drawingId => resolveDrawingPreview(note.path, drawingId)} onOrientation={setSplitOrientation} onToggleToolbar={() => setPrimaryToolbarVisible(current => !current)} />{splitNote && <><div className="split-divider" role="separator" aria-label="Resize editors" aria-orientation={splitOrientation === 'vertical' ? 'vertical' : 'horizontal'} onPointerDown={startSplitResize} /><NotePane document={splitNote} session={splitSession} editorRef={splitEditor} split orientation={splitOrientation} toolbarVisible={splitToolbarVisible} linkTargets={availableLinkTargets.filter(target => target.kind !== 'note' || target.path !== splitNote.path)} summaries={noteSummaries} onChange={content => { if (!movingRef.current) setSplitNote(current => current ? { ...current, content } : current); }} onOpenLink={openDocumentLink} onDraw={request => void beginDrawing(splitNote.path, request)} resolveDrawingPreview={drawingId => resolveDrawingPreview(splitNote.path, drawingId)} onClose={() => { ++splitNavigationRef.current; setSplitNote(null); setPrimaryToolbarVisible(true); }} onOrientation={setSplitOrientation} onToggleToolbar={() => setSplitToolbarVisible(current => !current)} /></>}</> : <div className="blank-document"><FileText size={28} /><strong>Open a note or create one</strong></div>}</section>{drawing && <div className="drawing-stage"><Suspense fallback={<div className="drawing-loading">Loading canvas…</div>}><DrawingCanvas initialScene={drawing.scene} onSave={async (scene: string, svg: string) => { await finishDrawing(scene, svg); }} onCancel={cancelDrawing} /></Suspense></div>}{flashcardDraft && <FlashcardEditorDock draft={flashcardDraft} working={flashcardWorking} confirmNavigation={Boolean(pendingFlashcardAction)} onChange={setFlashcardDraft} onSave={() => void saveFlashcardDraft()} onClose={requestCloseFlashcardEditor} onDiscard={discardFlashcardChanges} onKeepEditing={() => { setPendingFlashcardAction(null); setTaskFocusRequest(null); }} />}</section>}
-      {!tasksOpen && panel === 'details' && <><div className="right-panel-resizer" onPointerDown={startPanelResize} /><aside className="right-panel details-panel" inert={moving || undefined} style={{ width: rightPanelWidth, flexBasis: rightPanelWidth }}><div className="panel-tabs"><button className={detailsTab === 'note' ? 'selected' : ''} onClick={() => setDetailsTab('note')}>Note</button><button className={detailsTab === 'cards' ? 'selected' : ''} onClick={() => setDetailsTab('cards')}>Flashcards</button><button className={detailsTab === 'chat' ? 'selected' : ''} onClick={() => setDetailsTab('chat')}>Chat</button></div>{note && detailsTab === 'note' && <NoteDetails key={note.path} metadata={note.metadata} libraryPath={library.path} tags={libraryTags} summaries={noteSummaries} notePath={note.path} onTags={setLibraryTags} onSave={updateCurrentMetadata} />}{note && detailsTab === 'cards' && <FlashcardsPanel key={note.path} libraryPath={library.path} notePath={note.path} refreshVersion={flashcardRefreshVersion} onEdit={requestFlashcardDraft} onStudy={() => setReviewScope({ kind: 'note', path: note.path, label: note.metadata.title })} onError={setError} />}{note && detailsTab === 'chat' && <NoteChatPanel key={note.path} libraryPath={library.path} document={note} onError={setError} />}</aside></>}
+      {panel === 'details' && (task || note) && <><div className="right-panel-resizer" onPointerDown={startPanelResize} /><aside className="right-panel details-panel" inert={moving || undefined} style={{ width: rightPanelWidth, flexBasis: rightPanelWidth }}>{task ? <DocumentDetails key={task.id} metadata={task} libraryPath={library.path} tags={libraryTags} summaries={noteSummaries} onTags={setLibraryTags} onSave={metadata => updateCurrentTaskMetadata(task, metadata)} onSourceOpen={entry => void openTaskSource(entry)} onSubtopicOpen={entry => void openNote(entry.path)} /> : <><div className="panel-tabs"><button className={detailsTab === 'note' ? 'selected' : ''} onClick={() => setDetailsTab('note')}>Note</button><button className={detailsTab === 'cards' ? 'selected' : ''} onClick={() => setDetailsTab('cards')}>Flashcards</button><button className={detailsTab === 'chat' ? 'selected' : ''} onClick={() => setDetailsTab('chat')}>Chat</button></div>{note && detailsTab === 'note' && <DocumentDetails key={note.path} metadata={note.metadata} libraryPath={library.path} tags={libraryTags} summaries={noteSummaries} onTags={setLibraryTags} onSave={metadata => updateCurrentMetadata({ ...note.metadata, ...metadata })} />}{note && detailsTab === 'cards' && <FlashcardsPanel key={note.path} libraryPath={library.path} notePath={note.path} refreshVersion={flashcardRefreshVersion} onEdit={requestFlashcardDraft} onStudy={() => setReviewScope({ kind: 'note', path: note.path, label: note.metadata.title })} onError={setError} />}{note && detailsTab === 'chat' && <NoteChatPanel key={note.path} libraryPath={library.path} document={note} onError={setError} />}</>}</aside></>}
       {panel === 'settings' && <><div className="right-panel-resizer" onPointerDown={startPanelResize} /><aside className={`right-panel settings-panel ${settingsTab === 'git' ? 'git-settings-panel' : ''}`} inert={moving || undefined} style={{ width: rightPanelWidth, flexBasis: rightPanelWidth }}><div className="panel-heading"><span>Settings</span><Button label="Close" variant="ghost" size="sm" isIconOnly icon={<X size={17} />} onClick={() => setPanel('none')} /></div><div className="panel-tabs"><button className={settingsTab === 'git' ? 'selected' : ''} onClick={() => setSettingsTab('git')}>Git</button><button className={settingsTab === 'mcp' ? 'selected' : ''} onClick={() => setSettingsTab('mcp')}>MCP</button><button className={settingsTab === 'llm' ? 'selected' : ''} onClick={() => setSettingsTab('llm')}>LLM</button></div>{settingsTab === 'git' ? <LibraryGitPanel libraryPath={library.path} git={git} onRefresh={refreshGit} onError={reason => setError(String(reason))} beforeCommit={saveOpenNotes} /> : settingsTab === 'mcp' ? <McpSettings library={library} config={mcpConfig} /> : <LlmSettingsPanel onError={setError} />}</aside></>}
     </section>
     {newNoteOpen && <NewNoteDialog templates={templates} onCancel={() => setNewNoteOpen(false)} onCreate={(title, template) => void createNewNote(title, template, newItemParent)} />}
@@ -1333,6 +1459,7 @@ function Workspace({ library }: { library: LibrarySummary }) {
     {reviewScope && <ReviewSession libraryPath={library.path} scope={reviewScope} onClose={() => setReviewScope(null)} onError={setError} />}
     {folderProperties && <FolderProperties libraryPath={library.path} folderPath={folderProperties} onClose={() => setFolderProperties(null)} onSaved={() => { void refreshTree(); if (task?.path.startsWith(`${folderProperties}/`) || task?.path === `${folderProperties}.md`) void loadTask(task.path); }} />}
     {error && <div className="workspace-error" role="alert">{error}<button onClick={() => setError(null)} aria-label="Close error"><X size={15} /></button></div>}
+    {notice && <div className="workspace-notice" role="status">{notice}<button onClick={() => setNotice(null)} aria-label="Close notification"><X size={15} /></button></div>}
   </main>;
 }
 

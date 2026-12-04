@@ -178,6 +178,10 @@ export default function TaskWorkspace(
         onAddSection={addSection}
         onDeleteSection={deleteSection}
         onDeleteItem={deleteItem}
+        onCopyForMcp={async (item) => {
+          if (!taskDocument.id || !item.uuid) throw new Error("This task item has no stable MCP UUID yet.");
+          await navigator.clipboard.writeText(`Use Selarite MCP read_task with {"task_path":"selarite://task/${taskDocument.id}#item=${item.uuid}"}`);
+        }}
         focusRequest={focusRequest?.documentPath === target ? { sectionId: focusRequest.sectionId, itemId: focusRequest.itemId, token: focusRequest.token } : null}
         onFocusConsumed={onFocusConsumed}
       />

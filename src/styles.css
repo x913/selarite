@@ -252,11 +252,17 @@ button { font: inherit; }
 .add-source { width: 28px; height: 28px; display: grid; place-items: center; border: 1px solid #d0d9d3; border-radius: 6px; background: #fff; color: #3f7157; }
 .add-source:hover { background: #edf4ef; }
 .source-item { width: 100%; border: 0; border-radius: 6px; padding: 6px 7px; background: transparent; color: #39443e; font: inherit; font-size: 13px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-item-row { display: flex; align-items: center; min-width: 0; }
+.source-item-row .source-item { flex: 1; min-width: 0; }
+.source-action { display: grid; place-items: center; flex: 0 0 24px; min-height: 26px; border: 0; border-radius: 5px; background: transparent; color: #56615c; }
+.source-action:hover { background: #eff4f0; }
 .source-item:hover { background: #eff4f0; }
 .subtopic-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; padding: 3px 5px 3px 7px; border-radius: 6px; color: #39443e; font-size: 13px; font-weight: 500; }
 .subtopic-item:hover { background: #eff4f0; }
 .subtopic-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .subtopic-item button { display: grid; place-items: center; width: 24px; height: 24px; flex: 0 0 auto; border: 0; border-radius: 5px; background: transparent; color: #8a4b43; }
+.subtopic-item .subtopic-link { display: block; flex: 1; width: auto; min-width: 0; height: auto; overflow: hidden; padding: 0; color: inherit; font: inherit; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.subtopic-item .subtopic-link:hover { background: transparent; text-decoration: underline; }
 .subtopic-item button:hover { background: #f8eae7; }
 .subtopic-picker-backdrop { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; background: rgba(31, 39, 34, .18); }
 .subtopic-picker { width: min(460px, calc(100vw - 36px)); max-height: min(680px, calc(100vh - 72px)); overflow-y: auto; border: 1px solid #dce3de; border-radius: 10px; background: #fff; box-shadow: 0 18px 44px rgba(23, 41, 30, .16); }
@@ -429,6 +435,8 @@ button { font: inherit; }
 .new-note-dialog footer { margin-top: 18px; border-top: 1px solid #dfe5e1; justify-content: flex-end; gap: 8px; }
 .workspace-error { position: fixed; z-index: 100; bottom: 18px; left: 50%; transform: translateX(-50%); max-width: min(620px, calc(100vw - 36px)); display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #e7b9b2; border-radius: 8px; background: #fff7f5; color: #963b30; font-size: 13px; box-shadow: 0 8px 26px rgba(77, 30, 23, .1); }
 .workspace-error button { display: grid; place-items: center; padding: 2px; border: 0; background: transparent; color: inherit; }
+.workspace-notice { position: fixed; z-index: 100; bottom: 18px; left: 50%; transform: translateX(-50%); max-width: min(620px, calc(100vw - 36px)); display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #b9d7c2; border-radius: 8px; background: #f4fbf6; color: #28633b; font-size: 13px; box-shadow: 0 8px 26px rgba(29, 77, 42, .1); }
+.workspace-notice button { display: grid; place-items: center; padding: 2px; border: 0; background: transparent; color: inherit; }
 .context-menu { position: fixed; z-index: 70; min-width: 174px; padding: 5px; border: 1px solid #dce3de; border-radius: 8px; background: #fff; box-shadow: 0 10px 28px rgba(29, 47, 37, .15); }
 .context-menu-item-wrap { position: relative; }
 .context-menu button { display: flex; align-items: center; justify-content: space-between; gap: 20px; width: 100%; border: 0; border-radius: 5px; padding: 7px 9px; background: transparent; color: #35413b; text-align: left; font-size: 13px; }
